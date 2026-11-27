@@ -15,6 +15,10 @@ function Assert-True($Value, $Message) { if (-not $Value) { throw $Message } }
     Assert-True ($WorkDir -eq 'original work directory' -and $Source -eq 'original source' -and $kv -eq 'original loop value') 'Caller variables changed.'
     Assert-True ($DownloadOnly -eq 'original switch' -and $StoreLtscInvocation -eq 'original invocation') 'Caller parameter or wrapper variables changed.'
     Assert-True (-not (Get-Command Invoke-StoreLtsc -ErrorAction SilentlyContinue)) 'Entry function leaked into caller scope.'
+    # A quoted folder ending in a backslash ("D:\Store Pkgs\") reaches the script with a quote and the options after
+    # it. Reject it with a hint instead of running without those options.
+    $quoteOutput = & ([scriptblock]::Create($installerText)) -WorkDir 'D:\Store Pkgs" -DownloadOnly' -SkipWinget 6>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 7 -and $quoteOutput -match 'quotation mark' -and $quoteOutput -match 'leave out the last backslash') "A value with a quotation mark must stop with exit 7 and a hint, got $LASTEXITCODE`: $quoteOutput"
     $splat = @{ DownloadOnly = $true; Source = 'Local'; WorkDir = ''; SkipWinget = $false }
     & ([scriptblock]::Create($installerText)) @splat
     Assert-True ($LASTEXITCODE -eq 7) 'Hashtable forwarding lost an empty string or boolean argument.'
@@ -108,5 +112,11 @@ $out = & $winPs -NoProfile -NonInteractive -File $installer -DownloadOnly:`$fals
 Assert-True ($out -notmatch 'Expected a named parameter' -and (($LASTEXITCODE -eq 7 -and $out -match 'WorkDir not found') -or ($LASTEXITCODE -eq 1 -and $out -match 'as Administrator'))) "-DownloadOnly:`$false through -File must parse as false, got: $out"
 $out = & $winPs -NoProfile -NonInteractive -File $installer -DownloadOnly:`$true -Source Local 2>&1 | Out-String
 Assert-True ($LASTEXITCODE -eq 7 -and $out -match 'cannot be combined') "-DownloadOnly:`$true through -File must parse as true, got: $out"
+# -PauseAtEnd must never wait where no one can press Enter: -NonInteractive (CI, the launcher in a console) or redirected input.
+$job = Start-Job -ScriptBlock { param($ps, $file) $null = & $ps -NoProfile -NonInteractive -File $file -PauseAtEnd -DownloadOnly -Source Local; $LASTEXITCODE } -ArgumentList $winPs, $installer
+$finished = Wait-Job $job -Timeout 60
+$pauseCode = if ($finished) { Receive-Job $job } else { 'timed out' }
+Remove-Job $job -Force
+Assert-True ($pauseCode -eq 7) "-PauseAtEnd under -NonInteractive must exit without waiting, got: $pauseCode"
 Remove-Item Function:\Write-Host
 Write-Host 'PASS: scope isolation, argument forwarding, owned cleanup, and revision-preserving relaunch.'

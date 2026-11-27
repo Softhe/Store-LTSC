@@ -146,13 +146,13 @@ To pass options to the online command, use this form:
 | `-DownloadDir D:\StorePkgs` | Saves downloads in this folder and keeps them after the install. |
 | `-Source Online` | Downloads packages from Microsoft. The PowerShell script uses this by default. |
 | `-Source Local -WorkDir D:\StorePkgs` | Installs the packages in this folder and downloads nothing. |
-| `-Source Auto -WorkDir D:\StorePkgs` | Uses the local packages if the folder holds a Store package, and downloads them otherwise. |
+| `-Source Auto -WorkDir D:\StorePkgs` | Uses the local packages if the folder holds a Store package and the `store-packages.json` that a download creates, and downloads them otherwise. |
 | `-KeepDownloads` | Keeps the packages in the run's temporary download folder. The log shows its path. |
 | `-DownloadTimeoutSeconds 1800` | Sets the time limit for each download attempt. The default is 1800 seconds. |
 | `-LogDir D:\StoreLogs` | Writes logs to this folder. |
 | `-Help` | Lists the options. |
 
-When you run a saved copy, `-WorkDir` defaults to the script's folder. `Install-Store.cmd` adds `-Source Auto` unless you pass `-Source` yourself, and passes on every other option. If you start it without administrator rights, the installer shows a UAC prompt and continues in a new window. That window stays open until you press Enter.
+When you run a saved copy, `-WorkDir` defaults to the script's folder. `Install-Store.cmd` adds `-Source Auto` unless you pass `-Source` yourself, and passes on every other option. If you start it without administrator rights, the installer shows a UAC prompt and continues in a new window. That window stays open until you press Enter. When you double-click `Install-Store.cmd` or choose **Run as administrator**, its window also stays open until you press Enter, so you can read the result. Started from a console, a script or a deployment tool, it never waits.
 
 ## Offline installation
 
@@ -170,7 +170,7 @@ The script picks packages for the architecture and Windows build of the machine 
 
 Put [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) in `D:\StorePkgs` next to the packages. Keep the `store-packages.json` manifest that the download creates. Copy the folder to the target machine and double-click `Install-Store.cmd`.
 
-With the manifest present, the script checks the target architecture, the requested apps, and each file's size, SHA-256 hash and Microsoft signature before it installs anything. Folders without a manifest still work. The script then skips its own hash and signature checks, and Windows performs its usual package validation.
+With the manifest present, the script checks the target architecture, the requested apps, and each file's size, SHA-256 hash and Microsoft signature before it installs anything. Folders without a manifest still work with `-Source Local -WorkDir <folder>`. The script then skips its own hash and signature checks, and Windows performs its usual package validation. `Install-Store.cmd` uses `-Source Auto`, which installs a folder only when it has the manifest. A Store package on its own is often a leftover from another guide, so in that case the script downloads the packages and tells you how to install the folder instead.
 
 You can also run the saved script from an elevated Windows PowerShell window:
 
@@ -235,7 +235,7 @@ It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windo
 | Code | Meaning |
 | --- | --- |
 | 0 | The run succeeded. |
-| 1 | The script lacks administrator rights. You declined the UAC prompt, or Windows could not show one. |
+| 1 | The script lacks administrator rights. You declined the UAC prompt, Windows could not show one, or Windows ran the installer without administrator rights after the prompt, for example for a standard user while UAC is turned off. |
 | 2 | The Windows build is below 19041. |
 | 3 | PowerShell is not in FullLanguage mode. |
 | 4 | A required package or dependency is missing, incompatible or invalid. |

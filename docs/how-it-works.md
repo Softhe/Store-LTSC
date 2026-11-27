@@ -22,6 +22,8 @@ The online download uses an undocumented Microsoft service, and a change to that
 
 For local packages, the script reads identities and dependencies from the package manifests. It drops packages with an unsupported architecture or Windows version before it picks the apps. A missing Microsoft Store dependency or a framework dependency cycle stops the run before the script installs anything. If a companion app lacks a dependency, the script skips that app and reports a partial failure. The script installs only the Store set and ignores other packages in the folder.
 
+`-Source Auto`, which `Install-Store.cmd` uses, installs a folder only when it holds a Store package and the `store-packages.json` that `-DownloadOnly` writes. A Store package without that manifest is often a leftover from another guide in the folder where the scripts were saved, such as Downloads: an older Store without its frameworks or companion apps. Auto then downloads the packages instead and says that `-Source Local` installs the folder.
+
 ## Installing
 
 The script installs frameworks in dependency order, then Microsoft Store, then the companion apps. By default it provisions each package for new users and registers it for the current user. `-NoProvision` skips provisioning. A requested companion app that is unavailable gives a partial failure, in download-only mode too.

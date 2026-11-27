@@ -76,7 +76,9 @@
   and recent installer logs, with user and computer names removed) to attach to a bug report.
 
 .PARAMETER PauseAtEnd
-  Wait for Enter before exiting (used for the elevated window opened by the UAC relaunch).
+  Wait for Enter before exiting, so a window started from Explorer stays readable. Install-Store.cmd passes it when
+  it is double-clicked or started with Run as administrator, and the UAC relaunch passes it to the window it opens.
+  It never waits on redirected input.
 
 .NOTES
   Exit codes (also in $LASTEXITCODE when run via irm | iex):
@@ -123,7 +125,9 @@ param(
     [switch] $SkipWinget,
     [switch] $FixServices,
     [switch] $CollectLogs,
-    [switch] $PauseAtEnd
+    [switch] $PauseAtEnd,
+    # Set by the UAC relaunch on the copy it starts. A copy that still lacks administrator rights must not ask again.
+    [switch] $ElevatedRelaunch
 )
 
 # Everything runs inside a private in-memory module so that, when invoked via irm | iex (which
@@ -142,6 +146,8 @@ $StoreLtscInvocation = @{
     ScriptPath = $OriginalScriptPath
     ScriptText = $OriginalScriptText
     Version    = $StoreLtscVersion
+    # Set by the module when the elevated window it opened has already waited for Enter.
+    PauseHandled = $false
 }
 foreach ($kv in $PSBoundParameters.GetEnumerator()) { $StoreLtscInvocation.Bound[$kv.Key] = $kv.Value }
 
@@ -601,7 +607,7 @@ function Invoke-Relaunch {
         foreach ($key in @($bound.Keys)) {
             if ($bound[$key] -is [System.Management.Automation.SwitchParameter]) { $bound[$key] = [bool]$bound[$key] }
         }
-        if ($Elevate) { $bound['PauseAtEnd'] = $true }
+        if ($Elevate) { $bound['PauseAtEnd'] = $true; $bound['ElevatedRelaunch'] = $true }
         # Encode a parameter splat instead of constructing native command-line quoting.
         $parameterData = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Management.Automation.PSSerializer]::Serialize($bound)))
         $bootstrap = '$parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(''' + $parameterData + '''))); & ''' + $file.Replace("'", "''") + ''' @parameters; exit $LASTEXITCODE'
@@ -2374,14 +2380,29 @@ try {
 
     # -CollectLogs asks for administrator rights too (they show the provisioned packages), but works without them.
     if (-not $DownloadOnly -and -not (Test-IsElevated)) {
-        if (-not (Test-CanPromptForElevation)) {
+        # Windows ran the UAC relaunch without administrator rights, for example for a standard user while UAC is
+        # turned off. Asking again would open window after window, each one waiting for the next.
+        $relaunched = $script:BoundParams.ContainsKey('ElevatedRelaunch') -and [bool]$script:BoundParams['ElevatedRelaunch']
+        if ($relaunched) {
+            if (-not $CollectLogs) {
+                Write-StatusLine 'FAIL' 'Windows started the installer without administrator rights. Sign in with an administrator account, or start PowerShell with Run as administrator, then run it again.'
+                return 1
+            }
+            Write-StatusLine 'WARN' 'Collecting without administrator rights; some package lists will be missing.'
+        }
+        elseif (-not (Test-CanPromptForElevation)) {
             if (-not $CollectLogs) {
                 Write-StatusLine 'FAIL' 'Run this script as Administrator.'
                 return 1
             }
         }
         else {
-            try { return (Invoke-Relaunch -Elevate) }
+            try {
+                $elevatedCode = Invoke-Relaunch -Elevate
+                # The elevated window waited for Enter itself; this window need not wait as well.
+                $Invocation.PauseHandled = $true
+                return $elevatedCode
+            }
             catch {
                 if (-not $CollectLogs) {
                     Write-StatusLine 'FAIL' "Administrator rights are required ($($_.Exception.Message))."
@@ -2467,6 +2488,7 @@ try {
                 Sort-Object Name
         })
     $hasLocalStore = $false
+    $ignoredLocalStore = $false
     if ($Source -eq 'Auto' -and -not $DownloadOnly) {
         foreach ($localPackage in $localPkgs) {
             try {
@@ -2474,6 +2496,13 @@ try {
                 if ($localIdentity.Supported -and $localIdentity.Name -eq 'Microsoft.WindowsStore' -and (Get-ArchRank -Arch $localIdentity.Arch -OsArch $osArch -Build $build) -gt 0) { $hasLocalStore = $true; break }
             }
             catch { Write-Log "Cannot inspect local candidate '$($localPackage.Name)': $($_.Exception.Message)" 'WARN' }
+        }
+        # Auto uses a folder only when a download made it (store-packages.json). A Store package on its own is often
+        # a leftover from another guide in the folder the scripts were saved to, such as Downloads: an older Store
+        # without its frameworks or companion apps, which would stop the install or leave it incomplete.
+        if ($hasLocalStore -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'store-packages.json') -PathType Leaf)) {
+            $hasLocalStore = $false
+            $ignoredLocalStore = $true
         }
     }
     $online = $DownloadOnly -or $Source -eq 'Online' -or ($Source -eq 'Auto' -and -not $hasLocalStore)
@@ -2548,6 +2577,8 @@ try {
         }
 
         Write-Section 'Downloading packages from Microsoft'
+        $localHint = "The folder $WorkDir has Microsoft Store packages but no store-packages.json. To install those files instead, run the installer with -Source Local."
+        if ($ignoredLocalStore) { Write-Log "Not using the local packages: $localHint" -Console $localHint }
         try {
             $all = @(Save-OnlinePackages -Destination $pkgDir -Families $families -OsArch $pkgArch -Build $pkgBuild -Revision $pkgRevision -RequireComplete:$DownloadOnly)
         }
@@ -2555,7 +2586,7 @@ try {
             Clear-LiveLine
             Write-Log "Download FAILED: $($_.Exception.Message)" 'ERROR'
             Write-Log 'Check internet access to displaycatalog.mp.microsoft.com, fe3.delivery.mp.microsoft.com and *.dl.delivery.mp.microsoft.com (proxy/firewall), and that the Windows clock and time zone are right.' 'ERROR'
-            return (Complete-Run 8 'Download failed')
+            return (Complete-Run 8 'Download failed' $(if ($ignoredLocalStore) { $localHint }))
         }
 
         # winget needs App Installer's license, which the Store service does not hand out (see Save-WingetLicense).
@@ -2743,8 +2774,10 @@ finally {
 # Only the last value is the exit code (guards against stray pipeline output).
 $StoreLtscExitCode = @($StoreLtscExitCode) | Select-Object -Last 1
 $StoreLtscExitCode = if ($StoreLtscExitCode -is [int]) { $StoreLtscExitCode } else { 7 }
-if ($PauseAtEnd) {
-    $null = Read-Host '  Press Enter to close this window'
+if ($PauseAtEnd -and -not $StoreLtscInvocation.PauseHandled) {
+    # Only a person at the console can press Enter: never wait on redirected input (CI, scheduled tasks), and
+    # -NonInteractive makes Read-Host fail instead of waiting.
+    try { if (-not [Console]::IsInputRedirected) { $null = Read-Host '  Press Enter to close this window' } } catch { }
 }
 if ($OriginalScriptPath) { exit $StoreLtscExitCode }
 
@@ -2756,7 +2789,7 @@ $global:LASTEXITCODE = $StoreLtscExitCode
 # Convert supported named arguments to a splat inside this private child scope instead.
 $forward = @{}
 $stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
-$switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'Verbose', 'Debug')
+$switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'ElevatedRelaunch', 'Verbose', 'Debug')
 $optionError = $null
 try {
 if (@($InvocationArguments | Where-Object { @('-?', '/?', '-h', '-help', '--help') -contains [string]$_ }).Count -gt 0) {
@@ -2800,6 +2833,11 @@ for ($index = 0; $index -lt $InvocationArguments.Count; $index++) {
         else {
             if (++$index -ge $InvocationArguments.Count) { throw "Missing value for -$name." }
             $forward[$name] = $InvocationArguments[$index]
+        }
+        # No option value can contain a quotation mark: Windows paths cannot. One arrives when a quoted path ends in a
+        # backslash ("D:\Store Pkgs\"): Windows reads \" as a literal quote, and every option after it joins the value.
+        if ([string]$forward[$name] -match '"') {
+            throw "The value of -$name contains a quotation mark: $($forward[$name]). If you typed a folder in quotes that ends in a backslash, such as `"D:\Store Pkgs\`", leave out the last backslash: `"D:\Store Pkgs`"."
         }
     }
     elseif ($switchParameters -contains $name) {

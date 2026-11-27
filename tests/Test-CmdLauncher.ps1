@@ -51,5 +51,27 @@ exit 3
     Assert-True ((Get-LauncherView '-WorkDir "D:\50%off" -Source Local') -eq "<-WorkDir><D:\50%off><-Source><Local>$noni") 'A percent sign in an option must arrive unchanged.'
     Assert-True ((Get-LauncherView '-DownloadOnly:$false') -eq "<-Source><Auto><-DownloadOnly><`$false>$noni") 'A switch value must reach install.ps1, which decides about elevation.'
     Write-Host "PASS: the launcher passes options unchanged and leaves elevation to install.ps1 (tested $(if ($elevated) { 'elevated' } else { 'not elevated' }))."
+
+    # Started from Explorer, the window closes when the launcher ends: install.ps1 must wait for Enter (-PauseAtEnd),
+    # and must not get -NonInteractive, which would make that wait fail. These are the command lines Windows uses
+    # (seen on Windows 11 IoT Enterprise LTSC 2024, 2026-11-27): Open (double-click) and Run as administrator.
+    $launcherPath = Join-Path $kit 'Install-Store.cmd'
+    function Get-ShellView([string] $Arguments) {
+        Remove-Item -LiteralPath (Join-Path $kit 'seen.txt') -ErrorAction SilentlyContinue
+        $start = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'System32\cmd.exe')
+        $start.Arguments = $Arguments
+        $start.UseShellExecute = $false
+        $process = [Diagnostics.Process]::Start($start)
+        try { $process.WaitForExit() } finally { $process.Dispose() }
+        (Get-Content -LiteralPath (Join-Path $kit 'seen.txt') -Raw).Trim()
+    }
+    $open = Get-ShellView "/c `"`"$launcherPath`" `""
+    Assert-True ($open -eq '<-PauseAtEnd><-Source><Auto>|noni=False') "A double-click must pause at the end without -NonInteractive, got '$open'."
+    $runAs = Get-ShellView "/C `"$launcherPath`" "
+    Assert-True ($runAs -eq '<-PauseAtEnd><-Source><Auto>|noni=False') "Run as administrator must pause at the end without -NonInteractive, got '$runAs'."
+    # A scheduled task or a program running the file directly must never wait for a key.
+    $direct = Get-ShellView "/c `"$launcherPath`""
+    Assert-True ($direct -eq "<-Source><Auto>$noni") "A direct start must not pause, got '$direct'."
+    Write-Host 'PASS: started from Explorer, the launcher keeps the window open; other starts do not wait.'
 }
 finally { Remove-Item -LiteralPath $temp -Recurse -Force }
