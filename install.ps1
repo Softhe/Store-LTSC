@@ -76,7 +76,9 @@
   and recent installer logs, with user and computer names removed) to attach to a bug report.
 
 .PARAMETER PauseAtEnd
-  Wait for Enter before exiting (used for the elevated window opened by the UAC relaunch).
+  Wait for Enter before exiting, so a window started from Explorer stays readable. Install-Store.cmd passes it when
+  it is double-clicked or started with Run as administrator, and the UAC relaunch passes it to the window it opens.
+  It never waits on redirected input.
 
 .NOTES
   Exit codes (also in $LASTEXITCODE when run via irm | iex):
@@ -123,7 +125,11 @@ param(
     [switch] $SkipWinget,
     [switch] $FixServices,
     [switch] $CollectLogs,
-    [switch] $PauseAtEnd
+    [switch] $PauseAtEnd,
+    # Set by the UAC relaunch on the copy it starts. A copy that still lacks administrator rights must not ask again.
+    [switch] $ElevatedRelaunch,
+    # Set by the UAC relaunch: the account that started the installer. An administrator may approve the prompt for it.
+    [string] $LaunchedBy
 )
 
 # Everything runs inside a private in-memory module so that, when invoked via irm | iex (which
@@ -142,6 +148,8 @@ $StoreLtscInvocation = @{
     ScriptPath = $OriginalScriptPath
     ScriptText = $OriginalScriptText
     Version    = $StoreLtscVersion
+    # Set by the module when the elevated window it opened has already waited for Enter.
+    PauseHandled = $false
 }
 foreach ($kv in $PSBoundParameters.GetEnumerator()) { $StoreLtscInvocation.Bound[$kv.Key] = $kv.Value }
 
@@ -594,6 +602,16 @@ function Invoke-Relaunch {
         $bound['WorkDir'] = $WorkDir
         if ($bound.ContainsKey('LogDir')) { $bound['LogDir'] = $LogDir }
         if ($bound.ContainsKey('DownloadDir')) { $bound['DownloadDir'] = $DownloadDir }
+        if ($Elevate) {
+            foreach ($key in @('WorkDir', 'LogDir', 'DownloadDir')) {
+                if (-not $bound.ContainsKey($key) -or -not $bound[$key]) { continue }
+                $unc = ConvertTo-UncPath $bound[$key]
+                if ($unc -ne $bound[$key]) {
+                    Write-Host "  Passing $($bound[$key]) as $unc, because the administrator window cannot see mapped drives." -ForegroundColor DarkGray
+                    $bound[$key] = $unc
+                }
+            }
+        }
         # Without a work folder (irm | iex), the log goes to %TEMP%; a saved copy keeps logging to <WorkDir>\Logs.
         # Not for -CollectLogs: there -LogDir is where the zip goes, and only the user may choose that over the desktop.
         if (-not $bound.ContainsKey('LogDir') -and -not $WorkDir -and -not $CollectLogs) { $bound['LogDir'] = Join-Path ([IO.Path]::GetTempPath()) 'StoreInstall-Logs' }
@@ -601,10 +619,21 @@ function Invoke-Relaunch {
         foreach ($key in @($bound.Keys)) {
             if ($bound[$key] -is [System.Management.Automation.SwitchParameter]) { $bound[$key] = [bool]$bound[$key] }
         }
-        if ($Elevate) { $bound['PauseAtEnd'] = $true }
+        if ($Elevate) { $bound['PauseAtEnd'] = $true; $bound['ElevatedRelaunch'] = $true; $bound['LaunchedBy'] = "$env:USERDOMAIN\$env:USERNAME" }
         # Encode a parameter splat instead of constructing native command-line quoting.
         $parameterData = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Management.Automation.PSSerializer]::Serialize($bound)))
-        $bootstrap = '$parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(''' + $parameterData + '''))); & ''' + $file.Replace("'", "''") + ''' @parameters; exit $LASTEXITCODE'
+        # The copy sits in the user's %TEMP%, which any program running as that user can change before the elevated
+        # window starts. The command line carries the copy's SHA-256: the child reads the file once, checks that text
+        # and runs that same text from memory, so a changed file never runs with administrator rights.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $expected = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:ScriptText)) | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $bootstrap = '$parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(''' + $parameterData + ''')));' +
+            ' $text = [IO.File]::ReadAllText(''' + $file.Replace("'", "''") + ''');' +
+            ' $sha = [Security.Cryptography.SHA256]::Create(); $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString(''x2'') });' +
+            ' if ($hash -ne ''' + $expected + ''') { Write-Host ''    FAIL  The installer copy in %TEMP% was changed before it started, so it was not run. Run the installer again.'' -ForegroundColor Red;' +
+            ' if ($parameters[''PauseAtEnd'']) { try { $null = Read-Host ''Press Enter to close this window'' } catch { } }; exit 7 };' +
+            ' & ([scriptblock]::Create($text)) @parameters; exit $LASTEXITCODE'
         $argList = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-InputFormat', 'Text', '-OutputFormat', 'Text')
         if (-not $Elevate) { $argList += '-NonInteractive' }
         $argList += '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
@@ -646,6 +675,31 @@ function Invoke-Relaunch {
         $env:PSModulePath = $modulePath
         if ($tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+}
+
+function Get-NetworkDriveRoot {
+    # The \\server\share behind a mapped drive letter, or $null for a local, subst or unknown drive.
+    param([string] $Letter)
+    try { if ((New-Object IO.DriveInfo $Letter).DriveType -ne [IO.DriveType]::Network) { return $null } } catch { return $null }
+    $drive = Get-PSDrive -Name $Letter -PSProvider FileSystem -ErrorAction SilentlyContinue
+    if ($drive -and $drive.DisplayRoot -like '\\*') { return $drive.DisplayRoot.TrimEnd('\') }
+    try {
+        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($Letter):'" -ErrorAction Stop
+        if ($disk.ProviderName -like '\\*') { return $disk.ProviderName.TrimEnd('\') }
+    }
+    catch { }
+    return $null
+}
+
+function ConvertTo-UncPath {
+    # Z:\pkgs on a mapped network drive becomes \\server\share\pkgs. Windows keeps drive mappings per sign-in token,
+    # so the window UAC opens does not see the drives mapped in the normal window, but it can open the share itself.
+    param([AllowNull()][AllowEmptyString()][string] $Path)
+    if ($Path -notmatch '^([A-Za-z]):(\\.*)?$') { return $Path }
+    $letter = $Matches[1]; $rest = $Matches[2]
+    $root = Get-NetworkDriveRoot $letter
+    if (-not $root) { return $Path }
+    return $root + $rest
 }
 
 function Resolve-UserPath {
@@ -2172,6 +2226,43 @@ function Save-OnlinePackage {
     return (Get-Item -LiteralPath $target)
 }
 
+function Get-FreeBytes {
+    # Free bytes for this user on the drive that holds $Path, or $null when unknown (a network path, a missing drive).
+    param([string] $Path)
+    try { return [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)).AvailableFreeSpace } catch { return $null }
+}
+
+function Assert-DiskSpace {
+    # Stops before the first download when a drive cannot hold the downloads (download folder) or, for an install,
+    # the installed apps (system drive, where Windows unpacks them). Finding out after 500 MB of downloads wastes the
+    # user's time and leaves a full disk. Both counts are estimates; a 200 MB margin covers the small frameworks.
+    param([Parameter(Mandatory)][string] $Destination, [long] $DownloadBytes, [long] $InstallBytes)
+    $margin = 200MB
+    $need = [ordered]@{}
+    $forDownload = @{}
+    foreach ($place in @(@($Destination, $DownloadBytes, $true), @(($env:SystemDrive + '\'), $InstallBytes, $false))) {
+        if ($place[1] -le 0) { continue }
+        $root = try { [IO.Path]::GetPathRoot($place[0]).ToUpperInvariant() } catch { $null }
+        if (-not $root) { continue }
+        $need[$root] = $(if ($need.Contains($root)) { $need[$root] } else { 0 }) + $place[1]
+        if ($place[2]) { $forDownload[$root] = $true }
+    }
+    foreach ($root in @($need.Keys)) {
+        $free = Get-FreeBytes $root
+        if ($null -eq $free) { continue }
+        $required = $need[$root] + $margin
+        if ($free -lt $required) {
+            # -DownloadDir only helps when the downloads are part of what does not fit.
+            $advice = if ($forDownload.Contains($root)) { 'Free up space, or pass -DownloadDir with a folder on another drive.' }
+                else { 'Free up space there: Windows installs the apps on the system drive.' }
+            $shortage = New-Object IO.IOException ('Not enough free space on {0}: the installer needs about {1:N0} MB there and {2:N0} MB is free. {3}' -f $root.TrimEnd('\'), ($required / 1MB), ($free / 1MB), $advice)
+            $shortage.Data['StoreLtscDiskSpace'] = $true
+            throw $shortage
+        }
+        Write-Log ('Disk space on {0}: {1:N0} MB free, about {2:N0} MB needed' -f $root, ($free / 1MB), ($required / 1MB)) -Quiet
+    }
+}
+
 function Save-OnlinePackages {
     # Resolves, selects and downloads packages for the given families. Returns the downloaded FileInfo objects.
     param(
@@ -2239,6 +2330,19 @@ function Save-OnlinePackages {
     }
     Write-Log "Offered: $($appCandidates.Count) app(s), $($fwPkgs.Count) framework package(s); download folder: $Destination" -Quiet
     foreach ($p in @($appCandidates.Values | ForEach-Object { $_ }) + $fwPkgs.ToArray() | Sort-Object Moniker) { Write-Log ('  {0}{1} ({2:N1} MB)' -f $p.Moniker, $p.Extension, ($p.Size / 1MB)) -Quiet }
+    # Estimate from the version each requested app will normally use (the first candidate). A copy of the right size
+    # already in the folder is reused, so it needs no download space; Save-OnlinePackage still verifies it.
+    [long] $installBytes = 0
+    [long] $downloadBytes = 0
+    foreach ($fam in $Families) {
+        if (-not $appCandidates.ContainsKey($fam)) { continue }
+        $first = $appCandidates[$fam][0]
+        $installBytes += [long]$first.Size
+        $existing = Join-Path $Destination ($first.Moniker + $first.Extension)
+        $reusable = (Test-Path -LiteralPath $existing -PathType Leaf) -and (Get-Item -LiteralPath $existing).Length -eq $first.Size
+        if (-not $reusable) { $downloadBytes += [long]$first.Size }
+    }
+    Assert-DiskSpace -Destination $Destination -DownloadBytes $downloadBytes -InstallBytes $(if ($RequireComplete) { 0 } else { $installBytes })
     if (-not (Test-Path -LiteralPath $Destination -PathType Container)) {
         $null = New-Item -ItemType Directory -Path $Destination -Force
     }
@@ -2368,20 +2472,44 @@ try {
     # Resolve paths before any relaunch, which may start in another directory.
     # WorkDir is empty when run via irm | iex; local packages then come from the current folder only with -Source Local.
     if (-not $WorkDir -and $Source -eq 'Local') { $WorkDir = (Get-Location).ProviderPath }
-    $WorkDir = Resolve-UserPath $WorkDir
-    $LogDir = Resolve-UserPath $LogDir
-    $DownloadDir = Resolve-UserPath $DownloadDir
+    try {
+        $WorkDir = Resolve-UserPath $WorkDir
+        $LogDir = Resolve-UserPath $LogDir
+        $DownloadDir = Resolve-UserPath $DownloadDir
+    }
+    catch {
+        $inner = $_.Exception; while ($inner.InnerException) { $inner = $inner.InnerException }
+        if ($inner -isnot [Management.Automation.DriveNotFoundException]) { throw }
+        # Typically a drive mapped with "net use" or "subst" in a normal window, then used in an administrator one.
+        Write-StatusLine 'FAIL' "Drive $($inner.ItemName): is not available in this window. Windows keeps drives mapped with net use or subst separately for normal and administrator windows. Use the network path instead (\\server\share\folder), or copy the files to a folder on this PC."
+        return 7
+    }
 
     # -CollectLogs asks for administrator rights too (they show the provisioned packages), but works without them.
     if (-not $DownloadOnly -and -not (Test-IsElevated)) {
-        if (-not (Test-CanPromptForElevation)) {
+        # Windows ran the UAC relaunch without administrator rights, for example for a standard user while UAC is
+        # turned off. Asking again would open window after window, each one waiting for the next.
+        $relaunched = $script:BoundParams.ContainsKey('ElevatedRelaunch') -and [bool]$script:BoundParams['ElevatedRelaunch']
+        if ($relaunched) {
+            if (-not $CollectLogs) {
+                Write-StatusLine 'FAIL' 'Windows started the installer without administrator rights. Sign in with an administrator account, or start PowerShell with Run as administrator, then run it again.'
+                return 1
+            }
+            Write-StatusLine 'WARN' 'Collecting without administrator rights; some package lists will be missing.'
+        }
+        elseif (-not (Test-CanPromptForElevation)) {
             if (-not $CollectLogs) {
                 Write-StatusLine 'FAIL' 'Run this script as Administrator.'
                 return 1
             }
         }
         else {
-            try { return (Invoke-Relaunch -Elevate) }
+            try {
+                $elevatedCode = Invoke-Relaunch -Elevate
+                # The elevated window waited for Enter itself; this window need not wait as well.
+                $Invocation.PauseHandled = $true
+                return $elevatedCode
+            }
             catch {
                 if (-not $CollectLogs) {
                     Write-StatusLine 'FAIL' "Administrator rights are required ($($_.Exception.Message))."
@@ -2431,6 +2559,15 @@ try {
         Write-StatusLine 'FAIL' '-NoProvision cannot be used as SYSTEM (per-user install is not possible for SYSTEM).'
         return 7
     }
+    # A standard user started the installer and an administrator approved the UAC prompt: this window runs as that
+    # administrator. Provisioning still reaches the user who started it; a per-user install would not.
+    $runAs = "$env:USERDOMAIN\$env:USERNAME"
+    $launchedBy = if ($script:BoundParams.ContainsKey('LaunchedBy')) { [string]$script:BoundParams['LaunchedBy'] } else { '' }
+    if ($launchedBy -eq $runAs -or $DownloadOnly) { $launchedBy = '' }
+    if ($launchedBy -and -not $script:DoProvision) {
+        Write-StatusLine 'FAIL' "This window runs as $runAs, the administrator who approved the UAC prompt, not as $launchedBy. With -NoProvision only $runAs would get the apps. Run the installer without -NoProvision: it installs them for every account, including $launchedBy."
+        return 7
+    }
 
     # Log dir: requested/default location, falling back to %TEMP% (e.g. packages on read-only media)
     $tempLogDir = Join-Path ([IO.Path]::GetTempPath()) 'StoreInstall-Logs'
@@ -2467,6 +2604,7 @@ try {
                 Sort-Object Name
         })
     $hasLocalStore = $false
+    $ignoredLocalStore = $false
     if ($Source -eq 'Auto' -and -not $DownloadOnly) {
         foreach ($localPackage in $localPkgs) {
             try {
@@ -2474,6 +2612,13 @@ try {
                 if ($localIdentity.Supported -and $localIdentity.Name -eq 'Microsoft.WindowsStore' -and (Get-ArchRank -Arch $localIdentity.Arch -OsArch $osArch -Build $build) -gt 0) { $hasLocalStore = $true; break }
             }
             catch { Write-Log "Cannot inspect local candidate '$($localPackage.Name)': $($_.Exception.Message)" 'WARN' }
+        }
+        # Auto uses a folder only when a download made it (store-packages.json). A Store package on its own is often
+        # a leftover from another guide in the folder the scripts were saved to, such as Downloads: an older Store
+        # without its frameworks or companion apps, which would stop the install or leave it incomplete.
+        if ($hasLocalStore -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'store-packages.json') -PathType Leaf)) {
+            $hasLocalStore = $false
+            $ignoredLocalStore = $true
         }
     }
     $online = $DownloadOnly -or $Source -eq 'Online' -or ($Source -eq 'Auto' -and -not $hasLocalStore)
@@ -2505,11 +2650,12 @@ try {
     $mode = if ($DownloadOnly) { 'Download only (nothing is installed)' }
         elseif ($script:IsSystem) { 'New users (running as SYSTEM: provisioning only)' }
         elseif (-not $script:DoProvision) { 'This user only' }
+        elseif ($launchedBy) { "This user, $launchedBy and new users" }
         else { 'This user and new users' }
     foreach ($field in @(
             @('Windows', "$osName (build $build.$revision, $osArch)"),
             $(if ($TargetBuild -or $TargetArch) { ,@('Target', "build $pkgBuild, $pkgArch (packages for another machine)") }),
-            @('Account', "$env:USERDOMAIN\$env:USERNAME"),
+            @('Account', $(if ($launchedBy) { "$runAs (approved the UAC prompt for $launchedBy)" } else { $runAs })),
             @('Source', $(if ($online) { 'Microsoft Store delivery service (online)' } else { "Local folder: $WorkDir" })),
             @('Install', $mode),
             @('Apps', (($families | ForEach-Object { $script:AppTitles[$_ -replace '_.*$'] }) -join ', ')),
@@ -2548,14 +2694,17 @@ try {
         }
 
         Write-Section 'Downloading packages from Microsoft'
+        $localHint = "The folder $WorkDir has Microsoft Store packages but no store-packages.json. To install those files instead, run the installer with -Source Local."
+        if ($ignoredLocalStore) { Write-Log "Not using the local packages: $localHint" -Console $localHint }
         try {
             $all = @(Save-OnlinePackages -Destination $pkgDir -Families $families -OsArch $pkgArch -Build $pkgBuild -Revision $pkgRevision -RequireComplete:$DownloadOnly)
         }
         catch {
             Clear-LiveLine
             Write-Log "Download FAILED: $($_.Exception.Message)" 'ERROR'
+            if ($_.Exception.Data.Contains('StoreLtscDiskSpace')) { return (Complete-Run 8 'Not enough disk space' $_.Exception.Message) }
             Write-Log 'Check internet access to displaycatalog.mp.microsoft.com, fe3.delivery.mp.microsoft.com and *.dl.delivery.mp.microsoft.com (proxy/firewall), and that the Windows clock and time zone are right.' 'ERROR'
-            return (Complete-Run 8 'Download failed')
+            return (Complete-Run 8 'Download failed' $(if ($ignoredLocalStore) { $localHint }))
         }
 
         # winget needs App Installer's license, which the Store service does not hand out (see Save-WingetLicense).
@@ -2743,8 +2892,10 @@ finally {
 # Only the last value is the exit code (guards against stray pipeline output).
 $StoreLtscExitCode = @($StoreLtscExitCode) | Select-Object -Last 1
 $StoreLtscExitCode = if ($StoreLtscExitCode -is [int]) { $StoreLtscExitCode } else { 7 }
-if ($PauseAtEnd) {
-    $null = Read-Host '  Press Enter to close this window'
+if ($PauseAtEnd -and -not $StoreLtscInvocation.PauseHandled) {
+    # Only a person at the console can press Enter: never wait on redirected input (CI, scheduled tasks), and
+    # -NonInteractive makes Read-Host fail instead of waiting.
+    try { if (-not [Console]::IsInputRedirected) { $null = Read-Host '  Press Enter to close this window' } } catch { }
 }
 if ($OriginalScriptPath) { exit $StoreLtscExitCode }
 
@@ -2755,8 +2906,8 @@ $global:LASTEXITCODE = $StoreLtscExitCode
 # An outer param block would bind variables in the caller's scope under Invoke-Expression.
 # Convert supported named arguments to a splat inside this private child scope instead.
 $forward = @{}
-$stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
-$switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'Verbose', 'Debug')
+$stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'LaunchedBy','ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
+$switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'ElevatedRelaunch', 'Verbose', 'Debug')
 $optionError = $null
 try {
 if (@($InvocationArguments | Where-Object { @('-?', '/?', '-h', '-help', '--help') -contains [string]$_ }).Count -gt 0) {
@@ -2800,6 +2951,11 @@ for ($index = 0; $index -lt $InvocationArguments.Count; $index++) {
         else {
             if (++$index -ge $InvocationArguments.Count) { throw "Missing value for -$name." }
             $forward[$name] = $InvocationArguments[$index]
+        }
+        # No option value can contain a quotation mark: Windows paths cannot. One arrives when a quoted path ends in a
+        # backslash ("D:\Store Pkgs\"): Windows reads \" as a literal quote, and every option after it joins the value.
+        if ([string]$forward[$name] -match '"') {
+            throw "The value of -$name contains a quotation mark: $($forward[$name]). If you typed a folder in quotes that ends in a backslash, such as `"D:\Store Pkgs\`", leave out the last backslash: `"D:\Store Pkgs`"."
         }
     }
     elseif ($switchParameters -contains $name) {

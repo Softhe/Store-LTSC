@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $tokens = $null; $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\install.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePackages', 'Test-PackageFile', 'Save-PackageDownload', 'Save-OnlinePackage', 'Add-Failure', 'Get-PublisherId')) {
+foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePackages', 'Test-PackageFile', 'Save-PackageDownload', 'Save-OnlinePackage', 'Add-Failure', 'Get-PublisherId', 'Assert-DiskSpace', 'Get-FreeBytes')) {
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -147,4 +147,42 @@ try {
     Set-Content -LiteralPath (Join-Path $folder 'new.appx') -Value 'new'
     $script:Unsupported = @('new.appx', 'old.appx')
     Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 17763 } 'no Microsoft Store version'
-    Write-Host 'PASS: an app version this Windows build cannot run falls back to an older offered version.'} finally { Remove-Item -LiteralPath $folder -Recurse -Force }
+    Write-Host 'PASS: an app version this Windows build cannot run falls back to an older offered version.'
+
+    # Disk space is checked once, before the first download. An install also needs room on the system drive.
+    if ($null -eq (Get-FreeBytes $folder)) { throw 'The temporary folder must report its free space' }
+    if ($null -ne (Get-FreeBytes '\\server\share\pkgs')) { throw 'A network path has no measurable free space and must be skipped' }
+    # The fixtures below name drives C: and D:, so pin the system drive to C: whatever this machine uses.
+    $systemDrive = $env:SystemDrive
+    $env:SystemDrive = 'C:'
+    try {
+        $script:FreeBytes = @{ 'C:\' = 900MB; 'D:\' = 300MB }
+        function Get-FreeBytes { param([string] $Path) $script:FreeBytes[$Path] }
+        Assert-DiskSpace -Destination 'D:\pkgs' -DownloadBytes 50MB
+        Assert-DiskSpace -Destination 'D:\pkgs' -DownloadBytes 50MB -InstallBytes 600MB
+        Assert-Throws { Assert-DiskSpace -Destination 'D:\pkgs' -DownloadBytes 200MB } 'Not enough free space on D:.*400 MB.*300 MB is free.*-DownloadDir'
+        Assert-Throws { Assert-DiskSpace -Destination 'd:\pkgs' -DownloadBytes 200MB -InstallBytes 10MB } 'Not enough free space on D:'
+        # Only the system drive is short: -DownloadDir would not help, so the message must not suggest it.
+        try { Assert-DiskSpace -Destination 'D:\pkgs' -DownloadBytes 10MB -InstallBytes 800MB; throw 'no exception' }
+        catch { if ($_.Exception.Message -notmatch 'on C:.*system drive' -or $_.Exception.Message -match 'DownloadDir') { throw "Wrong advice for a short system drive: $($_.Exception.Message)" } }
+        # Downloads and installed apps on one drive add up: 400 MB + 400 MB + 200 MB margin > 900 MB.
+        Assert-Throws { Assert-DiskSpace -Destination 'C:\Temp\pkgs' -DownloadBytes 400MB -InstallBytes 400MB } 'Not enough free space on C:.*1.000 MB'
+        Assert-DiskSpace -Destination 'C:\Temp\pkgs' -DownloadBytes 400MB
+        # Everything already downloaded (a reused -DownloadDir): only the installed apps count.
+        Assert-DiskSpace -Destination 'C:\Temp\pkgs' -DownloadBytes 0 -InstallBytes 600MB
+        Assert-DiskSpace -Destination '\\server\share\pkgs' -DownloadBytes 10GB
+        try { Assert-DiskSpace -Destination 'D:\pkgs' -DownloadBytes 1GB; throw 'no exception' } catch { if (-not $_.Exception.Data.Contains('StoreLtscDiskSpace')) { throw 'The disk-space failure must be recognizable by the caller' } }
+        # Save-OnlinePackages stops before it downloads anything...
+        $script:FreeBytes = @{}; foreach ($letter in [char[]]'CDEFGHIJKLMNOPQRSTUVWXYZ') { $script:FreeBytes["$($letter):\"] = 1MB }
+        $before = @(Get-ChildItem -LiteralPath $folder -File).Count
+        Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19044 } 'Not enough free space'
+        if (@(Get-ChildItem -LiteralPath $folder -File).Count -ne $before) { throw 'A disk-space failure must stop before the first download' }
+        # ...but needs no download space for a copy that is already in the folder (here new.appx, the first candidate).
+        # The mock offers are 1 byte. With 1 MB free, only a copy that needs no download space can pass the check.
+        [IO.File]::WriteAllBytes((Join-Path $folder 'new.appx'), [byte[]](0x41))
+        $script:Unsupported = @()
+        $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19044 -RequireComplete)
+        if (($result | ForEach-Object Name) -join ',' -ne 'new.appx') { throw "A reused download must not need free space, got $(($result | ForEach-Object Name) -join ',')" }
+    }
+    finally { $env:SystemDrive = $systemDrive }
+    Write-Host 'PASS: missing disk space stops the run before the first download, counting downloads and installed apps per drive.'} finally { Remove-Item -LiteralPath $folder -Recurse -Force }

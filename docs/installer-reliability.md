@@ -2,7 +2,9 @@
 
 ## Installation and downloads
 
-Use the named options in `install.ps1`. The script supports Windows PowerShell 5.1 and relaunches in Windows PowerShell when Appx deployment requires it. Relaunch runs a snapshot of the executing script, with the same parameters, rather than downloading another revision from GitHub.
+Use the named options in `install.ps1`. The script supports Windows PowerShell 5.1 and relaunches in Windows PowerShell when Appx deployment requires it. Relaunch runs a snapshot of the executing script, with the same parameters, rather than downloading another revision from GitHub. The snapshot is written to the user's `%TEMP%`, where any program running as that user could change it before the UAC window starts. The relaunch command line therefore carries the snapshot's SHA-256. The child reads the file once, checks that text, and runs the checked text from memory. A changed snapshot stops the run with exit code 7 and never runs with administrator rights.
+
+Before the first download, the script estimates the space from the app versions it will normally use. The download folder's drive needs room for the apps still to download; a copy of the right size already in the folder is reused and needs none. For an install, the system drive, where Windows unpacks the apps, needs room for all of them. When both are the same drive, the two amounts add up. Each drive also needs 200 MB more, which covers the small frameworks. A drive that is too small stops the run with exit code 8 before anything is downloaded. The message suggests `-DownloadDir` only when the downloads are part of what does not fit. A network folder is not checked.
 
 The online command runs parameter binding and implementation variables in child scopes. It reports its result through `$LASTEXITCODE` without deleting existing variables from the calling session.
 
@@ -54,7 +56,7 @@ Local selection skips packages with an unsupported architecture or Windows versi
 
 Frameworks install in dependency order. Before deployment, the script checks required names, publishers, versions, and architectures against the supplied frameworks and applicable installed or provisioned packages. Missing Microsoft Store dependencies and framework cycles stop the run before installation. A companion app with missing dependencies is skipped, and the run reports a partial failure, so it cannot block the Store. Packages that are not part of the Store set are ignored. Keep the complete framework set in an offline folder.
 
-Relative `-WorkDir`, `-LogDir`, and `-DownloadDir` paths resolve against the current PowerShell location before any relaunch. `-Source Local` without `-WorkDir` uses the current PowerShell location. The elevated or 64-bit child receives the resolved paths.
+Relative `-WorkDir`, `-LogDir`, and `-DownloadDir` paths resolve against the current PowerShell location before any relaunch. `-Source Local` without `-WorkDir` uses the current PowerShell location. The elevated or 64-bit child receives the resolved paths. Windows keeps drive mappings per sign-in token, so a path on a mapped network drive reaches the elevated child as its `\\server\share` path. A drive letter the process doesn't have, such as a `subst` drive made in a normal window, stops the run with exit code 7 and a message instead of a .NET error.
 
 ## Framework selection
 

@@ -13,7 +13,12 @@ $command = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandA
 $body = @($command.CommandElements | Where-Object { $_ -is [Management.Automation.Language.ScriptBlockExpressionAst] })[0].ScriptBlock
 $mainTry = @($body.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] })[-1]
 $mocks = @'
-function Test-IsElevated { $true }
+function Test-IsElevated { if ($null -ne $global:ReviewElevated) { $global:ReviewElevated } else { $true } }
+function Test-CanPromptForElevation { $true }
+function Invoke-Relaunch { param([switch]$Elevate) $global:ReviewRelaunches++; 0 }
+function Save-OnlinePackages { $global:ReviewDownloads++; throw 'offline (test)' }
+# The test packages are unsigned: accept the folder's packages as if store-packages.json had verified them.
+function Test-OfflineManifest { param($Directory, $OsArch, $Build, $Families) Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File }
 function Test-IsSystemAccount { $false }
 function Get-OsArch { 'x64' }
 function Get-ItemProperty { param($Path) [pscustomobject]@{ CurrentBuildNumber = '26100'; UBR = 0 } }
@@ -50,14 +55,17 @@ function New-TestPackage($Name, $Arch = 'x64', $Version = '1.0.0.0', $Dependenci
     } finally { $archive.Dispose() }
     $path
 }
-function Invoke-Flow($WorkDir = $testRoot) {
+function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [hashtable] $Bound = @{}) {
     $global:ReviewInstallCalls = 0
     $global:ReviewRegistered = @()
-    $invocation = @{ Params = @{ WorkDir=$WorkDir; LogDir=(Join-Path $testRoot 'Logs'); Source='Local'; DownloadDir=''; DownloadTimeoutSeconds=1; DownloadOnly=$false; KeepDownloads=$false; NoProvision=$true; SkipWinget=$false }; Bound=@{}; ScriptPath=$null; ScriptText='' }
+    $global:ReviewRelaunches = 0
+    $global:ReviewDownloads = 0
+    $invocation = @{ Params = @{ WorkDir=$WorkDir; LogDir=(Join-Path $testRoot 'Logs'); Source=$Source; DownloadDir=''; DownloadTimeoutSeconds=1; DownloadOnly=$false; KeepDownloads=$false; NoProvision=$true; SkipWinget=$false }; Bound=$Bound; ScriptPath=$null; ScriptText='' }
     $result = @(New-Module -Name StoreFlowTest -ArgumentList $invocation -ReturnResult -ScriptBlock $moduleScript)
     return $result[-1]
 }
 $global:ReviewUnregistered = @()
+$global:ReviewElevated = $null   # $null: elevated, as in the other tests (the installer runs under StrictMode)
 try {
     $null = New-TestPackage Microsoft.WindowsStore
     $code = Invoke-Flow
@@ -96,8 +104,38 @@ try {
     $code = Invoke-Flow
     if ($code -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Unrelated package must be ignored, got $code / $global:ReviewInstallCalls" }
     Write-Host 'PASS: actual installer orchestration resolves relative folders, reports partial sets, selects usable apps, skips optional apps with missing dependencies, rejects missing Store dependencies before installation, skips undeclared frameworks, and ignores unrelated packages.'
+
+    # -Source Auto uses a folder only when a download made it: a Store package without store-packages.json is often a
+    # leftover from another guide (in Downloads, say), so the run downloads instead and says how to use the folder.
+    $code = Invoke-Flow -Source Auto
+    if ($code -ne 8 -or $global:ReviewDownloads -ne 1 -or $global:ReviewInstallCalls -ne 0) { throw "Auto without store-packages.json must download instead of installing the folder, got $code / $global:ReviewDownloads download(s) / $global:ReviewInstallCalls install(s)" }
+    $latestLog = Get-ChildItem -LiteralPath (Join-Path $testRoot 'Logs') -Filter '*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+    if ((Get-Content -LiteralPath $latestLog.FullName -Raw) -notmatch 'no store-packages\.json.*-Source Local') { throw 'Auto must say why it ignored the local Store package and how to use it.' }
+    $null = New-Item -ItemType File -Path (Join-Path $testRoot 'store-packages.json')
+    try { $code = Invoke-Flow -Source Auto } finally { Remove-Item -LiteralPath (Join-Path $testRoot 'store-packages.json') }
+    if ($code -ne 0 -or $global:ReviewDownloads -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Auto with store-packages.json must install the folder, got $code / $global:ReviewDownloads download(s) / $global:ReviewInstallCalls install(s)" }
+    Write-Host 'PASS: -Source Auto installs a downloaded folder (store-packages.json) and downloads instead of using stray Store packages.'
+
+    # Without administrator rights the installer asks once (UAC). The copy that request starts must not ask again:
+    # when Windows runs it without administrator rights (UAC turned off, a standard user) it would open window after window.
+    $global:ReviewElevated = $false
+    try {
+        $code = Invoke-Flow
+        if ($code -ne 0 -or $global:ReviewRelaunches -ne 1 -or $global:ReviewInstallCalls -ne 0) { throw "A run without administrator rights must ask for them once, got $code / $global:ReviewRelaunches relaunch(es)" }
+        $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; PauseAtEnd = $true }
+        if ($code -ne 1 -or $global:ReviewRelaunches -ne 0 -or $global:ReviewInstallCalls -ne 0) { throw "A UAC relaunch still without administrator rights must stop with exit 1, got $code / $global:ReviewRelaunches relaunch(es)" }
+    } finally { $global:ReviewElevated = $null }
+    Write-Host 'PASS: a UAC relaunch that still lacks administrator rights stops with exit 1 instead of asking again.'
+
+    # A standard user started it and an administrator approved UAC: the window runs as the administrator, so
+    # -NoProvision (Invoke-Flow's default) would install for the wrong account. The same account must run as usual.
+    $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; LaunchedBy = 'OTHER-PC\standarduser' }
+    if ($code -ne 7 -or $global:ReviewInstallCalls -ne 0) { throw "-NoProvision for another account must stop with exit 7 before installing, got $code / $global:ReviewInstallCalls install(s)" }
+    $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; LaunchedBy = "$env:USERDOMAIN\$env:USERNAME" }
+    if ($code -ne 0 -or $global:ReviewInstallCalls -eq 0) { throw "A UAC relaunch for the same account must install as usual, got $code / $global:ReviewInstallCalls install(s)" }
+    Write-Host 'PASS: -NoProvision stops when an administrator approved UAC for another account.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($testRoot)
     if ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $resolved -Leaf) -like 'store-flow-test-*') { Remove-Item -LiteralPath $resolved -Recurse -Force }
-    Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads -Scope Global -ErrorAction SilentlyContinue
 }
