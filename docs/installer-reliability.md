@@ -54,7 +54,7 @@ Local selection skips packages with an unsupported architecture or Windows versi
 
 Frameworks install in dependency order. Before deployment, the script checks required names, publishers, versions, and architectures against the supplied frameworks and applicable installed or provisioned packages. Missing Microsoft Store dependencies and framework cycles stop the run before installation. A companion app with missing dependencies is skipped, and the run reports a partial failure, so it cannot block the Store. Packages that are not part of the Store set are ignored. Keep the complete framework set in an offline folder.
 
-Relative `-WorkDir`, `-LogDir`, and `-DownloadDir` paths resolve against the current PowerShell location before any relaunch. `-Source Local` without `-WorkDir` uses the current PowerShell location. The elevated or 64-bit child receives the resolved paths.
+Relative `-WorkDir`, `-LogDir`, and `-DownloadDir` paths resolve against the current PowerShell location before any relaunch. `-Source Local` without `-WorkDir` uses the current PowerShell location. The elevated or 64-bit child receives the resolved paths. Windows keeps drive mappings per sign-in token, so a path on a mapped network drive reaches the elevated child as its `\\server\share` path. A drive letter the process doesn't have, such as a `subst` drive made in a normal window, stops the run with exit code 7 and a message instead of a .NET error.
 
 ## Framework selection
 

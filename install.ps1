@@ -600,6 +600,16 @@ function Invoke-Relaunch {
         $bound['WorkDir'] = $WorkDir
         if ($bound.ContainsKey('LogDir')) { $bound['LogDir'] = $LogDir }
         if ($bound.ContainsKey('DownloadDir')) { $bound['DownloadDir'] = $DownloadDir }
+        if ($Elevate) {
+            foreach ($key in @('WorkDir', 'LogDir', 'DownloadDir')) {
+                if (-not $bound.ContainsKey($key) -or -not $bound[$key]) { continue }
+                $unc = ConvertTo-UncPath $bound[$key]
+                if ($unc -ne $bound[$key]) {
+                    Write-Host "  Passing $($bound[$key]) as $unc, because the administrator window cannot see mapped drives." -ForegroundColor DarkGray
+                    $bound[$key] = $unc
+                }
+            }
+        }
         # Without a work folder (irm | iex), the log goes to %TEMP%; a saved copy keeps logging to <WorkDir>\Logs.
         # Not for -CollectLogs: there -LogDir is where the zip goes, and only the user may choose that over the desktop.
         if (-not $bound.ContainsKey('LogDir') -and -not $WorkDir -and -not $CollectLogs) { $bound['LogDir'] = Join-Path ([IO.Path]::GetTempPath()) 'StoreInstall-Logs' }
@@ -652,6 +662,31 @@ function Invoke-Relaunch {
         $env:PSModulePath = $modulePath
         if ($tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+}
+
+function Get-NetworkDriveRoot {
+    # The \\server\share behind a mapped drive letter, or $null for a local, subst or unknown drive.
+    param([string] $Letter)
+    try { if ((New-Object IO.DriveInfo $Letter).DriveType -ne [IO.DriveType]::Network) { return $null } } catch { return $null }
+    $drive = Get-PSDrive -Name $Letter -PSProvider FileSystem -ErrorAction SilentlyContinue
+    if ($drive -and $drive.DisplayRoot -like '\\*') { return $drive.DisplayRoot.TrimEnd('\') }
+    try {
+        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($Letter):'" -ErrorAction Stop
+        if ($disk.ProviderName -like '\\*') { return $disk.ProviderName.TrimEnd('\') }
+    }
+    catch { }
+    return $null
+}
+
+function ConvertTo-UncPath {
+    # Z:\pkgs on a mapped network drive becomes \\server\share\pkgs. Windows keeps drive mappings per sign-in token,
+    # so the window UAC opens does not see the drives mapped in the normal window, but it can open the share itself.
+    param([AllowNull()][AllowEmptyString()][string] $Path)
+    if ($Path -notmatch '^([A-Za-z]):(\\.*)?$') { return $Path }
+    $letter = $Matches[1]; $rest = $Matches[2]
+    $root = Get-NetworkDriveRoot $letter
+    if (-not $root) { return $Path }
+    return $root + $rest
 }
 
 function Resolve-UserPath {
@@ -2374,9 +2409,18 @@ try {
     # Resolve paths before any relaunch, which may start in another directory.
     # WorkDir is empty when run via irm | iex; local packages then come from the current folder only with -Source Local.
     if (-not $WorkDir -and $Source -eq 'Local') { $WorkDir = (Get-Location).ProviderPath }
-    $WorkDir = Resolve-UserPath $WorkDir
-    $LogDir = Resolve-UserPath $LogDir
-    $DownloadDir = Resolve-UserPath $DownloadDir
+    try {
+        $WorkDir = Resolve-UserPath $WorkDir
+        $LogDir = Resolve-UserPath $LogDir
+        $DownloadDir = Resolve-UserPath $DownloadDir
+    }
+    catch {
+        $inner = $_.Exception; while ($inner.InnerException) { $inner = $inner.InnerException }
+        if ($inner -isnot [Management.Automation.DriveNotFoundException]) { throw }
+        # Typically a drive mapped with "net use" or "subst" in a normal window, then used in an administrator one.
+        Write-StatusLine 'FAIL' "Drive $($inner.ItemName): is not available in this window. Windows keeps drives mapped with net use or subst separately for normal and administrator windows. Use the network path instead (\\server\share\folder), or copy the files to a folder on this PC."
+        return 7
+    }
 
     # -CollectLogs asks for administrator rights too (they show the provisioned packages), but works without them.
     if (-not $DownloadOnly -and -not (Test-IsElevated)) {
