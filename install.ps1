@@ -2233,24 +2233,29 @@ function Get-FreeBytes {
 }
 
 function Assert-DiskSpace {
-    # Stops before the first download when a drive cannot hold the packages (download folder) and, for an install,
-    # the installed apps (system drive). Downloading 500 MB to find out at the end wastes the user's time and leaves
-    # a full disk. $Bytes is an upper bound: the largest set the chosen apps could need.
-    param([Parameter(Mandatory)][string] $Destination, [long] $Bytes, [switch] $Install)
+    # Stops before the first download when a drive cannot hold the downloads (download folder) or, for an install,
+    # the installed apps (system drive, where Windows unpacks them). Finding out after 500 MB of downloads wastes the
+    # user's time and leaves a full disk. Both counts are estimates; a 200 MB margin covers the small frameworks.
+    param([Parameter(Mandatory)][string] $Destination, [long] $DownloadBytes, [long] $InstallBytes)
     $margin = 200MB
     $need = [ordered]@{}
-    $places = @($Destination) + @(if ($Install) { $env:SystemDrive + '\' })
-    foreach ($place in $places) {
-        $root = try { [IO.Path]::GetPathRoot($place).ToUpperInvariant() } catch { $null }
+    $forDownload = @{}
+    foreach ($place in @(@($Destination, $DownloadBytes, $true), @(($env:SystemDrive + '\'), $InstallBytes, $false))) {
+        if ($place[1] -le 0) { continue }
+        $root = try { [IO.Path]::GetPathRoot($place[0]).ToUpperInvariant() } catch { $null }
         if (-not $root) { continue }
-        $need[$root] = $(if ($need.Contains($root)) { $need[$root] } else { 0 }) + $Bytes
+        $need[$root] = $(if ($need.Contains($root)) { $need[$root] } else { 0 }) + $place[1]
+        if ($place[2]) { $forDownload[$root] = $true }
     }
     foreach ($root in @($need.Keys)) {
         $free = Get-FreeBytes $root
         if ($null -eq $free) { continue }
         $required = $need[$root] + $margin
         if ($free -lt $required) {
-            $shortage = New-Object IO.IOException ('Not enough free space on {0}: the installer needs about {1:N0} MB there and {2:N0} MB is free. Free up space, or pass -DownloadDir with a folder on another drive.' -f $root.TrimEnd('\'), ($required / 1MB), ($free / 1MB))
+            # -DownloadDir only helps when the downloads are part of what does not fit.
+            $advice = if ($forDownload.Contains($root)) { 'Free up space, or pass -DownloadDir with a folder on another drive.' }
+                else { 'Free up space there: Windows installs the apps on the system drive.' }
+            $shortage = New-Object IO.IOException ('Not enough free space on {0}: the installer needs about {1:N0} MB there and {2:N0} MB is free. {3}' -f $root.TrimEnd('\'), ($required / 1MB), ($free / 1MB), $advice)
             $shortage.Data['StoreLtscDiskSpace'] = $true
             throw $shortage
         }
@@ -2325,14 +2330,19 @@ function Save-OnlinePackages {
     }
     Write-Log "Offered: $($appCandidates.Count) app(s), $($fwPkgs.Count) framework package(s); download folder: $Destination" -Quiet
     foreach ($p in @($appCandidates.Values | ForEach-Object { $_ }) + $fwPkgs.ToArray() | Sort-Object Moniker) { Write-Log ('  {0}{1} ({2:N1} MB)' -f $p.Moniker, $p.Extension, ($p.Size / 1MB)) -Quiet }
-    # Upper bound: the largest offered version of each requested app (an older fallback replaces a newer download)
-    # and every offered framework (only the declared ones are downloaded).
-    [long] $estimate = 0
+    # Estimate from the version each requested app will normally use (the first candidate). A copy of the right size
+    # already in the folder is reused, so it needs no download space; Save-OnlinePackage still verifies it.
+    [long] $installBytes = 0
+    [long] $downloadBytes = 0
     foreach ($fam in $Families) {
-        if ($appCandidates.ContainsKey($fam)) { $estimate += [long](@($appCandidates[$fam] | Measure-Object -Property Size -Maximum).Maximum) }
+        if (-not $appCandidates.ContainsKey($fam)) { continue }
+        $first = $appCandidates[$fam][0]
+        $installBytes += [long]$first.Size
+        $existing = Join-Path $Destination ($first.Moniker + $first.Extension)
+        $reusable = (Test-Path -LiteralPath $existing -PathType Leaf) -and (Get-Item -LiteralPath $existing).Length -eq $first.Size
+        if (-not $reusable) { $downloadBytes += [long]$first.Size }
     }
-    foreach ($p in $fwPkgs) { $estimate += [long]$p.Size }
-    Assert-DiskSpace -Destination $Destination -Bytes $estimate -Install:(-not $RequireComplete)
+    Assert-DiskSpace -Destination $Destination -DownloadBytes $downloadBytes -InstallBytes $(if ($RequireComplete) { 0 } else { $installBytes })
     if (-not (Test-Path -LiteralPath $Destination -PathType Container)) {
         $null = New-Item -ItemType Directory -Path $Destination -Force
     }
