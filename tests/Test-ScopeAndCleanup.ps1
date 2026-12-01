@@ -65,9 +65,17 @@ function Start-Process {
     # Only the UAC launch is mocked; the same-console relaunch starts the real child process.
     if (-not $Verb) { return (Microsoft.PowerShell.Management\Start-Process @PSBoundParameters) }
     $bootstrap = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(($ArgumentList -split ' ')[-1]))
-    Assert-True ($bootstrap -match "& '([^']+install\.ps1)' @parameters") 'Missing relaunch script path.'
+    Assert-True ($bootstrap -match "ReadAllText\('([^']+install\.ps1)'\)") 'Missing relaunch script path.'
     $snapshotPath = $Matches[1]
     Assert-True ((Get-Content -LiteralPath $snapshotPath -Raw) -ceq $installerText) 'Relaunch changed the executing revision.'
+    Assert-True ($bootstrap -match '\$hash -ne ''[0-9a-f]{64}''' -and $bootstrap -match '& \(\[scriptblock\]::Create\(\$text\)\) @parameters') 'The elevated window must check the copy and run the checked text, not the file.'
+    if ($script:TamperSnapshot) {
+        # A program running as the user rewrites the copy before the elevated window starts: it must not run.
+        Add-Content -LiteralPath $snapshotPath -Value "`nSet-Content -LiteralPath '$($script:TamperMarker)' -Value ran"
+        $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $script:TamperOutput = & $winPs -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand (($ArgumentList -split ' ')[-1]) 2>&1 | Out-String
+        $script:TamperExit = $LASTEXITCODE
+    }
     Assert-True ($bootstrap -match "FromBase64String\('([^']+)'\)") 'Missing serialized parameters.'
     $parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])))
     $script:CapturedParameters = $parameters
@@ -79,6 +87,10 @@ Assert-True ($result -eq 5) 'Relaunch lost the child exit code.'
 Assert-True ($script:CapturedParameters.WorkDir -eq 'C:\offline packages') 'Relaunch lost a path containing spaces.'
 Assert-True ($script:CapturedParameters.LaunchedBy -eq "$env:USERDOMAIN\$env:USERNAME" -and $script:CapturedParameters.ElevatedRelaunch) 'The UAC relaunch must tell the elevated window which account started it.'
 Assert-True (-not (Test-Path -LiteralPath $script:CapturedSnapshot)) 'Relaunch snapshot was not cleaned up.'
+$script:TamperMarker = Join-Path ([IO.Path]::GetTempPath()) ('store-ltsc-tamper-' + [guid]::NewGuid().ToString('N'))
+$script:TamperSnapshot = $true
+try { $null = Invoke-Relaunch -Elevate } finally { $script:TamperSnapshot = $false }
+Assert-True ($script:TamperExit -eq 7 -and $script:TamperOutput -match 'was changed before it started' -and -not (Test-Path -LiteralPath $script:TamperMarker)) "A changed relaunch copy must not run, got exit $script:TamperExit`: $script:TamperOutput"
 
 # The elevated child starts in System32, so it must receive the already-resolved paths, not the typed relative ones.
 $script:BoundParams = @{ Source = 'Local'; WorkDir = '.\pkgs'; LogDir = 'logs'; DownloadDir = 'downloads' }

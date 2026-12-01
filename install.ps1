@@ -622,7 +622,18 @@ function Invoke-Relaunch {
         if ($Elevate) { $bound['PauseAtEnd'] = $true; $bound['ElevatedRelaunch'] = $true; $bound['LaunchedBy'] = "$env:USERDOMAIN\$env:USERNAME" }
         # Encode a parameter splat instead of constructing native command-line quoting.
         $parameterData = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Management.Automation.PSSerializer]::Serialize($bound)))
-        $bootstrap = '$parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(''' + $parameterData + '''))); & ''' + $file.Replace("'", "''") + ''' @parameters; exit $LASTEXITCODE'
+        # The copy sits in the user's %TEMP%, which any program running as that user can change before the elevated
+        # window starts. The command line carries the copy's SHA-256: the child reads the file once, checks that text
+        # and runs that same text from memory, so a changed file never runs with administrator rights.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $expected = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:ScriptText)) | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $bootstrap = '$parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(''' + $parameterData + ''')));' +
+            ' $text = [IO.File]::ReadAllText(''' + $file.Replace("'", "''") + ''');' +
+            ' $sha = [Security.Cryptography.SHA256]::Create(); $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString(''x2'') });' +
+            ' if ($hash -ne ''' + $expected + ''') { Write-Host ''    FAIL  The installer copy in %TEMP% was changed before it started, so it was not run. Run the installer again.'' -ForegroundColor Red;' +
+            ' if ($parameters[''PauseAtEnd'']) { try { $null = Read-Host ''Press Enter to close this window'' } catch { } }; exit 7 };' +
+            ' & ([scriptblock]::Create($text)) @parameters; exit $LASTEXITCODE'
         $argList = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-InputFormat', 'Text', '-OutputFormat', 'Text')
         if (-not $Elevate) { $argList += '-NonInteractive' }
         $argList += '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
@@ -2215,6 +2226,38 @@ function Save-OnlinePackage {
     return (Get-Item -LiteralPath $target)
 }
 
+function Get-FreeBytes {
+    # Free bytes for this user on the drive that holds $Path, or $null when unknown (a network path, a missing drive).
+    param([string] $Path)
+    try { return [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)).AvailableFreeSpace } catch { return $null }
+}
+
+function Assert-DiskSpace {
+    # Stops before the first download when a drive cannot hold the packages (download folder) and, for an install,
+    # the installed apps (system drive). Downloading 500 MB to find out at the end wastes the user's time and leaves
+    # a full disk. $Bytes is an upper bound: the largest set the chosen apps could need.
+    param([Parameter(Mandatory)][string] $Destination, [long] $Bytes, [switch] $Install)
+    $margin = 200MB
+    $need = [ordered]@{}
+    $places = @($Destination) + @(if ($Install) { $env:SystemDrive + '\' })
+    foreach ($place in $places) {
+        $root = try { [IO.Path]::GetPathRoot($place).ToUpperInvariant() } catch { $null }
+        if (-not $root) { continue }
+        $need[$root] = $(if ($need.Contains($root)) { $need[$root] } else { 0 }) + $Bytes
+    }
+    foreach ($root in @($need.Keys)) {
+        $free = Get-FreeBytes $root
+        if ($null -eq $free) { continue }
+        $required = $need[$root] + $margin
+        if ($free -lt $required) {
+            $shortage = New-Object IO.IOException ('Not enough free space on {0}: the installer needs about {1:N0} MB there and {2:N0} MB is free. Free up space, or pass -DownloadDir with a folder on another drive.' -f $root.TrimEnd('\'), ($required / 1MB), ($free / 1MB))
+            $shortage.Data['StoreLtscDiskSpace'] = $true
+            throw $shortage
+        }
+        Write-Log ('Disk space on {0}: {1:N0} MB free, about {2:N0} MB needed' -f $root, ($free / 1MB), ($required / 1MB)) -Quiet
+    }
+}
+
 function Save-OnlinePackages {
     # Resolves, selects and downloads packages for the given families. Returns the downloaded FileInfo objects.
     param(
@@ -2282,6 +2325,14 @@ function Save-OnlinePackages {
     }
     Write-Log "Offered: $($appCandidates.Count) app(s), $($fwPkgs.Count) framework package(s); download folder: $Destination" -Quiet
     foreach ($p in @($appCandidates.Values | ForEach-Object { $_ }) + $fwPkgs.ToArray() | Sort-Object Moniker) { Write-Log ('  {0}{1} ({2:N1} MB)' -f $p.Moniker, $p.Extension, ($p.Size / 1MB)) -Quiet }
+    # Upper bound: the largest offered version of each requested app (an older fallback replaces a newer download)
+    # and every offered framework (only the declared ones are downloaded).
+    [long] $estimate = 0
+    foreach ($fam in $Families) {
+        if ($appCandidates.ContainsKey($fam)) { $estimate += [long](@($appCandidates[$fam] | Measure-Object -Property Size -Maximum).Maximum) }
+    }
+    foreach ($p in $fwPkgs) { $estimate += [long]$p.Size }
+    Assert-DiskSpace -Destination $Destination -Bytes $estimate -Install:(-not $RequireComplete)
     if (-not (Test-Path -LiteralPath $Destination -PathType Container)) {
         $null = New-Item -ItemType Directory -Path $Destination -Force
     }
@@ -2641,6 +2692,7 @@ try {
         catch {
             Clear-LiveLine
             Write-Log "Download FAILED: $($_.Exception.Message)" 'ERROR'
+            if ($_.Exception.Data.Contains('StoreLtscDiskSpace')) { return (Complete-Run 8 'Not enough disk space' $_.Exception.Message) }
             Write-Log 'Check internet access to displaycatalog.mp.microsoft.com, fe3.delivery.mp.microsoft.com and *.dl.delivery.mp.microsoft.com (proxy/firewall), and that the Windows clock and time zone are right.' 'ERROR'
             return (Complete-Run 8 'Download failed' $(if ($ignoredLocalStore) { $localHint }))
         }

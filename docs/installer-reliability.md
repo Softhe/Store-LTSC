@@ -2,7 +2,9 @@
 
 ## Installation and downloads
 
-Use the named options in `install.ps1`. The script supports Windows PowerShell 5.1 and relaunches in Windows PowerShell when Appx deployment requires it. Relaunch runs a snapshot of the executing script, with the same parameters, rather than downloading another revision from GitHub.
+Use the named options in `install.ps1`. The script supports Windows PowerShell 5.1 and relaunches in Windows PowerShell when Appx deployment requires it. Relaunch runs a snapshot of the executing script, with the same parameters, rather than downloading another revision from GitHub. The snapshot is written to the user's `%TEMP%`, where any program running as that user could change it before the UAC window starts. The relaunch command line therefore carries the snapshot's SHA-256. The child reads the file once, checks that text, and runs the checked text from memory. A changed snapshot stops the run with exit code 7 and never runs with administrator rights.
+
+Before the first download, the script compares the free space on the download folder's drive with the largest set the chosen apps could need, plus 200 MB. For an install it counts the same amount again on the system drive, where Windows unpacks the apps. A drive that is too small stops the run with exit code 8 before anything is downloaded. A network folder is not checked.
 
 The online command runs parameter binding and implementation variables in child scopes. It reports its result through `$LASTEXITCODE` without deleting existing variables from the calling session.
 

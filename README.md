@@ -242,7 +242,7 @@ It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windo
 | 5 | Microsoft Store installed, but another step failed. A requested app was unavailable, an install or provisioning step failed, verification could not confirm a companion app or a dependency for new users, or winget did not start. In download-only mode, the download set is incomplete. |
 | 6 | Microsoft Store failed to install or provision, or Windows did not register it for the current user. |
 | 7 | A fatal error, an unknown option or an invalid setting stopped the run. |
-| 8 | A package lookup, download or verification failed. |
+| 8 | A package lookup, download or verification failed, or a drive lacks the free space the packages need. The script checks the space before it downloads anything. |
 | 9 | AppX Deployment Service or State Repository Service is disabled or missing, so Windows cannot install apps. `-FixServices` sets a disabled service to Manual. If the output asks you to restart Windows, restart, then run the installer again. |
 
 When you run the script through `irm | iex`, it puts the exit code in `$LASTEXITCODE` and leaves the PowerShell window open. Early checks, such as the language mode or the Windows build, can stop the script before it creates a log.
