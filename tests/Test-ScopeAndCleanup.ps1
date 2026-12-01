@@ -77,6 +77,7 @@ function Start-Process {
 $result = Invoke-Relaunch -Elevate
 Assert-True ($result -eq 5) 'Relaunch lost the child exit code.'
 Assert-True ($script:CapturedParameters.WorkDir -eq 'C:\offline packages') 'Relaunch lost a path containing spaces.'
+Assert-True ($script:CapturedParameters.LaunchedBy -eq "$env:USERDOMAIN\$env:USERNAME" -and $script:CapturedParameters.ElevatedRelaunch) 'The UAC relaunch must tell the elevated window which account started it.'
 Assert-True (-not (Test-Path -LiteralPath $script:CapturedSnapshot)) 'Relaunch snapshot was not cleaned up.'
 
 # The elevated child starts in System32, so it must receive the already-resolved paths, not the typed relative ones.

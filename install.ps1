@@ -127,7 +127,9 @@ param(
     [switch] $CollectLogs,
     [switch] $PauseAtEnd,
     # Set by the UAC relaunch on the copy it starts. A copy that still lacks administrator rights must not ask again.
-    [switch] $ElevatedRelaunch
+    [switch] $ElevatedRelaunch,
+    # Set by the UAC relaunch: the account that started the installer. An administrator may approve the prompt for it.
+    [string] $LaunchedBy
 )
 
 # Everything runs inside a private in-memory module so that, when invoked via irm | iex (which
@@ -617,7 +619,7 @@ function Invoke-Relaunch {
         foreach ($key in @($bound.Keys)) {
             if ($bound[$key] -is [System.Management.Automation.SwitchParameter]) { $bound[$key] = [bool]$bound[$key] }
         }
-        if ($Elevate) { $bound['PauseAtEnd'] = $true; $bound['ElevatedRelaunch'] = $true }
+        if ($Elevate) { $bound['PauseAtEnd'] = $true; $bound['ElevatedRelaunch'] = $true; $bound['LaunchedBy'] = "$env:USERDOMAIN\$env:USERNAME" }
         # Encode a parameter splat instead of constructing native command-line quoting.
         $parameterData = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Management.Automation.PSSerializer]::Serialize($bound)))
         $bootstrap = '$parameters = [Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(''' + $parameterData + '''))); & ''' + $file.Replace("'", "''") + ''' @parameters; exit $LASTEXITCODE'
@@ -2496,6 +2498,15 @@ try {
         Write-StatusLine 'FAIL' '-NoProvision cannot be used as SYSTEM (per-user install is not possible for SYSTEM).'
         return 7
     }
+    # A standard user started the installer and an administrator approved the UAC prompt: this window runs as that
+    # administrator. Provisioning still reaches the user who started it; a per-user install would not.
+    $runAs = "$env:USERDOMAIN\$env:USERNAME"
+    $launchedBy = if ($script:BoundParams.ContainsKey('LaunchedBy')) { [string]$script:BoundParams['LaunchedBy'] } else { '' }
+    if ($launchedBy -eq $runAs -or $DownloadOnly) { $launchedBy = '' }
+    if ($launchedBy -and -not $script:DoProvision) {
+        Write-StatusLine 'FAIL' "This window runs as $runAs, the administrator who approved the UAC prompt, not as $launchedBy. With -NoProvision only $runAs would get the apps. Run the installer without -NoProvision: it installs them for every account, including $launchedBy."
+        return 7
+    }
 
     # Log dir: requested/default location, falling back to %TEMP% (e.g. packages on read-only media)
     $tempLogDir = Join-Path ([IO.Path]::GetTempPath()) 'StoreInstall-Logs'
@@ -2578,11 +2589,12 @@ try {
     $mode = if ($DownloadOnly) { 'Download only (nothing is installed)' }
         elseif ($script:IsSystem) { 'New users (running as SYSTEM: provisioning only)' }
         elseif (-not $script:DoProvision) { 'This user only' }
+        elseif ($launchedBy) { "This user, $launchedBy and new users" }
         else { 'This user and new users' }
     foreach ($field in @(
             @('Windows', "$osName (build $build.$revision, $osArch)"),
             $(if ($TargetBuild -or $TargetArch) { ,@('Target', "build $pkgBuild, $pkgArch (packages for another machine)") }),
-            @('Account', "$env:USERDOMAIN\$env:USERNAME"),
+            @('Account', $(if ($launchedBy) { "$runAs (approved the UAC prompt for $launchedBy)" } else { $runAs })),
             @('Source', $(if ($online) { 'Microsoft Store delivery service (online)' } else { "Local folder: $WorkDir" })),
             @('Install', $mode),
             @('Apps', (($families | ForEach-Object { $script:AppTitles[$_ -replace '_.*$'] }) -join ', ')),
@@ -2832,7 +2844,7 @@ $global:LASTEXITCODE = $StoreLtscExitCode
 # An outer param block would bind variables in the caller's scope under Invoke-Expression.
 # Convert supported named arguments to a splat inside this private child scope instead.
 $forward = @{}
-$stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
+$stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'LaunchedBy','ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
 $switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'ElevatedRelaunch', 'Verbose', 'Debug')
 $optionError = $null
 try {

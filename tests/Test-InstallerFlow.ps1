@@ -126,6 +126,14 @@ try {
         if ($code -ne 1 -or $global:ReviewRelaunches -ne 0 -or $global:ReviewInstallCalls -ne 0) { throw "A UAC relaunch still without administrator rights must stop with exit 1, got $code / $global:ReviewRelaunches relaunch(es)" }
     } finally { $global:ReviewElevated = $null }
     Write-Host 'PASS: a UAC relaunch that still lacks administrator rights stops with exit 1 instead of asking again.'
+
+    # A standard user started it and an administrator approved UAC: the window runs as the administrator, so
+    # -NoProvision (Invoke-Flow's default) would install for the wrong account. The same account must run as usual.
+    $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; LaunchedBy = 'OTHER-PC\standarduser' }
+    if ($code -ne 7 -or $global:ReviewInstallCalls -ne 0) { throw "-NoProvision for another account must stop with exit 7 before installing, got $code / $global:ReviewInstallCalls install(s)" }
+    $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; LaunchedBy = "$env:USERDOMAIN\$env:USERNAME" }
+    if ($code -ne 0 -or $global:ReviewInstallCalls -eq 0) { throw "A UAC relaunch for the same account must install as usual, got $code / $global:ReviewInstallCalls install(s)" }
+    Write-Host 'PASS: -NoProvision stops when an administrator approved UAC for another account.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($testRoot)
     if ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $resolved -Leaf) -like 'store-flow-test-*') { Remove-Item -LiteralPath $resolved -Recurse -Force }
