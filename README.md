@@ -137,7 +137,7 @@ To pass options to the online command, use this form:
 | Option | Effect |
 | --- | --- |
 | `-SkipWinget` | Leaves out App Installer and winget. |
-| `-NoProvision` | Installs for the current user only and does not provision packages for new users. It still needs administrator rights. |
+| `-NoProvision` | Installs for the current user only and does not provision packages for new users. It still needs administrator rights, and the account itself must be an administrator: if another account approves the UAC prompt, the script stops with exit code 7, because the apps would go to that account. |
 | `-FixServices` | Sets disabled services the Store needs back to Manual before installing. Windows then starts them when they are needed. |
 | `-CollectLogs` | Installs nothing and saves a diagnostics zip for a bug report. See [Reporting a problem](#reporting-a-problem). |
 | `-DownloadOnly` | Downloads the packages without installing them. |
