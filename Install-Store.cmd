@@ -28,11 +28,9 @@ rem which would make it fail to wait. From a console, a script or CI, nothing ch
 set "_pause="
 call :started_from_explorer && set "_pause=-PauseAtEnd"
 
-rem In an administrator window the installer runs here, unattended. Otherwise it runs without -NonInteractive so
-rem install.ps1 can ask for administrator rights (UAC) and continue in a new window. It passes on the options with
-rem relative paths already resolved, and installs nothing without elevation (-DownloadOnly needs none).
-set "_noni="
-if not defined _pause whoami /groups 2>nul | findstr /i /c:"S-1-16-16384" /c:"S-1-16-12288" 1>nul && set "_noni=-NonInteractive"
+rem Only Explorer launches need interactive input. Installation requires Run as administrator.
+set "_noni=-NonInteractive"
+if defined _pause set "_noni="
 "%_psexe%" -NoLogo -NoProfile %_noni% -ExecutionPolicy Bypass -File "%_ps1%" %_pause% %_src% %_args%
 exit /b %ERRORLEVEL%
 

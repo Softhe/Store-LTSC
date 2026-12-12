@@ -53,6 +53,7 @@ jobs:
           $lines = @(
             $notes, '',
             '### Run this version', '',
+            'Open Windows PowerShell using **Run as administrator**, then run the following command.', '',
             '```powershell',
             "irm https://raw.githubusercontent.com/$repo/$tag/install.ps1 | iex",
             '```', '',

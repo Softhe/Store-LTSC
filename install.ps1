@@ -4,7 +4,7 @@
   Installs the Microsoft Store (+ dependencies, optionally winget) on Win10/11 LTSC/IoT.
 
 .DESCRIPTION
-  One-liner (elevated or not; a UAC prompt is shown when needed):
+  One-liner (open Windows PowerShell as administrator first):
     irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1 | iex
 
   With options:
@@ -24,8 +24,8 @@
   - Dynamic license discovery (PackageFamilyName.xml) or -SkipLicense
   - Installs only the frameworks the apps declare (newest offered version per architecture)
   - Installs Store, StorePurchaseApp, XboxIdentityProvider, DesktopAppInstaller
-  - Re-launches itself elevated (interactive sessions) and in 64-bit Windows PowerShell
-    when started from 32-bit PowerShell or PowerShell 7
+  - Requires administrator rights for installation
+  - Switches to native Windows PowerShell from PowerShell 7 or a 32-bit host on 64-bit Windows
 
 .PARAMETER WorkDir
   Folder with local packages and/or license XMLs. Default: script directory
@@ -77,13 +77,13 @@
 
 .PARAMETER PauseAtEnd
   Wait for Enter before exiting, so a window started from Explorer stays readable. Install-Store.cmd passes it when
-  it is double-clicked or started with Run as administrator, and the UAC relaunch passes it to the window it opens.
+  it is double-clicked or started with Run as administrator.
   It never waits on redirected input.
 
 .NOTES
   Exit codes (also in $LASTEXITCODE when run via irm | iex):
     0 success
-    1 not elevated (or UAC prompt declined)
+    1 administrator rights required for installation
     2 unsupported OS build
     3 PowerShell language mode not FullLanguage
     4 required package or dependency missing, incompatible, or invalid
@@ -108,7 +108,7 @@ param([object[]] $InvocationArguments, [string] $OriginalScriptPath)
 # Keep parameter binding and all implementation variables out of the caller's scope.
 $OriginalScriptText = '#Requires -Version 5.1' + [Environment]::NewLine + '& {' + [Environment]::NewLine + $MyInvocation.MyCommand.ScriptBlock.ToString() + [Environment]::NewLine + '} $args $PSCommandPath'
 # Release version. The release workflow checks that the pushed tag (v<version>) matches it.
-$StoreLtscVersion = '1.0.0'
+$StoreLtscVersion = '1.1.0'
 function Invoke-StoreLtsc {
 [CmdletBinding()]
 param(
@@ -125,11 +125,7 @@ param(
     [switch] $SkipWinget,
     [switch] $FixServices,
     [switch] $CollectLogs,
-    [switch] $PauseAtEnd,
-    # Set by the UAC relaunch on the copy it starts. A copy that still lacks administrator rights must not ask again.
-    [switch] $ElevatedRelaunch,
-    # Set by the UAC relaunch: the account that started the installer. An administrator may approve the prompt for it.
-    [string] $LaunchedBy
+    [switch] $PauseAtEnd
 )
 
 # Everything runs inside a private in-memory module so that, when invoked via irm | iex (which
@@ -148,8 +144,6 @@ $StoreLtscInvocation = @{
     ScriptPath = $OriginalScriptPath
     ScriptText = $OriginalScriptText
     Version    = $StoreLtscVersion
-    # Set by the module when the elevated window it opened has already waited for Enter.
-    PauseHandled = $false
 }
 foreach ($kv in $PSBoundParameters.GetEnumerator()) { $StoreLtscInvocation.Bound[$kv.Key] = $kv.Value }
 
@@ -563,12 +557,6 @@ function Complete-Run {
     return $Code
 }
 
-function Test-CanPromptForElevation {
-    if (-not [Environment]::UserInteractive -or (Test-IsSystemAccount)) { return $false }
-    # Started with -NonInteractive (CI, the .cmd wrapper, scheduled tasks): never pop up UAC.
-    return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' })
-}
-
 function Get-WindowsPowerShellModulePath {
     # Windows PowerShell must find its own modules first. A process started from PowerShell 7 inherits that
     # version's module folders (also the Store-packaged one under WindowsApps), where a newer
@@ -580,8 +568,7 @@ function Get-WindowsPowerShellModulePath {
 }
 
 function Invoke-Relaunch {
-    # Re-runs this script in 64-bit Windows PowerShell, optionally elevated via UAC; returns its exit code.
-    param([switch] $Elevate)
+    # Switch engines with the current token only. Installation requires an already elevated caller.
     $sysDir = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
     $psExe = Join-Path $env:SystemRoot "$sysDir\WindowsPowerShell\v1.0\powershell.exe"
     $bound = @{} + $script:BoundParams
@@ -598,20 +585,10 @@ function Invoke-Relaunch {
         $file = Join-Path $tempDir 'install.ps1'
         if (-not $script:ScriptText) { throw 'The executing script content is unavailable for relaunch.' }
         [IO.File]::WriteAllText($file, $script:ScriptText, [Text.UTF8Encoding]::new($true))
-        # Pass resolved paths: the child can start elsewhere (elevated processes start in System32).
+        # Resolve paths in the original host before switching engines.
         $bound['WorkDir'] = $WorkDir
         if ($bound.ContainsKey('LogDir')) { $bound['LogDir'] = $LogDir }
         if ($bound.ContainsKey('DownloadDir')) { $bound['DownloadDir'] = $DownloadDir }
-        if ($Elevate) {
-            foreach ($key in @('WorkDir', 'LogDir', 'DownloadDir')) {
-                if (-not $bound.ContainsKey($key) -or -not $bound[$key]) { continue }
-                $unc = ConvertTo-UncPath $bound[$key]
-                if ($unc -ne $bound[$key]) {
-                    Write-Host "  Passing $($bound[$key]) as $unc, because the administrator window cannot see mapped drives." -ForegroundColor DarkGray
-                    $bound[$key] = $unc
-                }
-            }
-        }
         # Without a work folder (irm | iex), the log goes to %TEMP%; a saved copy keeps logging to <WorkDir>\Logs.
         # Not for -CollectLogs: there -LogDir is where the zip goes, and only the user may choose that over the desktop.
         if (-not $bound.ContainsKey('LogDir') -and -not $WorkDir -and -not $CollectLogs) { $bound['LogDir'] = Join-Path ([IO.Path]::GetTempPath()) 'StoreInstall-Logs' }
@@ -619,12 +596,9 @@ function Invoke-Relaunch {
         foreach ($key in @($bound.Keys)) {
             if ($bound[$key] -is [System.Management.Automation.SwitchParameter]) { $bound[$key] = [bool]$bound[$key] }
         }
-        if ($Elevate) { $bound['PauseAtEnd'] = $true; $bound['ElevatedRelaunch'] = $true; $bound['LaunchedBy'] = "$env:USERDOMAIN\$env:USERNAME" }
         # Encode a parameter splat instead of constructing native command-line quoting.
         $parameterData = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Management.Automation.PSSerializer]::Serialize($bound)))
-        # The copy sits in the user's %TEMP%, which any program running as that user can change before the elevated
-        # window starts. The command line carries the copy's SHA-256: the child reads the file once, checks that text
-        # and runs that same text from memory, so a changed file never runs with administrator rights.
+        # The child verifies the snapshot and executes only the exact text it checked.
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $expected = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:ScriptText)) | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
@@ -635,16 +609,9 @@ function Invoke-Relaunch {
             ' if ($parameters[''PauseAtEnd'']) { try { $null = Read-Host ''Press Enter to close this window'' } catch { } }; exit 7 };' +
             ' & ([scriptblock]::Create($text)) @parameters; exit $LASTEXITCODE'
         $argList = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-InputFormat', 'Text', '-OutputFormat', 'Text')
-        if (-not $Elevate) { $argList += '-NonInteractive' }
+        $argList += '-NonInteractive'
         $argList += '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
 
-        if ($Elevate) {
-            $cmdLine = $argList -join ' '
-            Write-Host 'Requesting administrator rights (UAC). The install continues in a new window...' -ForegroundColor Cyan
-            $proc = Start-Process -FilePath $psExe -ArgumentList $cmdLine -Verb RunAs -Wait -PassThru
-            Write-Host "Elevated run finished with exit code $($proc.ExitCode)." -ForegroundColor DarkGray
-            return $proc.ExitCode
-        }
         Write-Host '  Continuing in 64-bit Windows PowerShell...' -ForegroundColor DarkGray
         if ($script:LiveUi) {
             # The child shares this console window (not a pipe), so it can draw its progress in place.
@@ -675,31 +642,6 @@ function Invoke-Relaunch {
         $env:PSModulePath = $modulePath
         if ($tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
-}
-
-function Get-NetworkDriveRoot {
-    # The \\server\share behind a mapped drive letter, or $null for a local, subst or unknown drive.
-    param([string] $Letter)
-    try { if ((New-Object IO.DriveInfo $Letter).DriveType -ne [IO.DriveType]::Network) { return $null } } catch { return $null }
-    $drive = Get-PSDrive -Name $Letter -PSProvider FileSystem -ErrorAction SilentlyContinue
-    if ($drive -and $drive.DisplayRoot -like '\\*') { return $drive.DisplayRoot.TrimEnd('\') }
-    try {
-        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($Letter):'" -ErrorAction Stop
-        if ($disk.ProviderName -like '\\*') { return $disk.ProviderName.TrimEnd('\') }
-    }
-    catch { }
-    return $null
-}
-
-function ConvertTo-UncPath {
-    # Z:\pkgs on a mapped network drive becomes \\server\share\pkgs. Windows keeps drive mappings per sign-in token,
-    # so the window UAC opens does not see the drives mapped in the normal window, but it can open the share itself.
-    param([AllowNull()][AllowEmptyString()][string] $Path)
-    if ($Path -notmatch '^([A-Za-z]):(\\.*)?$') { return $Path }
-    $letter = $Matches[1]; $rest = $Matches[2]
-    $root = Get-NetworkDriveRoot $letter
-    if (-not $root) { return $Path }
-    return $root + $rest
 }
 
 function Resolve-UserPath {
@@ -861,7 +803,7 @@ function Get-PackageMetadata {
 
 function Get-PackageDependencyState {
     # Splits a package's dependencies into supplied frameworks it needs and dependencies nothing satisfies.
-    param([Parameter(Mandatory)] $Package, [object[]] $Frameworks)
+    param([Parameter(Mandatory)] $Package, [object[]] $Frameworks, [hashtable] $UserPackages = @{})
     $required = @()
     $missing = @()
     foreach ($dep in $Package.Identity.Dependencies) {
@@ -874,7 +816,16 @@ function Get-PackageDependencyState {
                 $_.Name -eq $dep.Name -and $_.Version -ge $dep.MinVersion -and (-not $expectedFamily -or $_.Family -eq $expectedFamily) -and ($_.Arch -eq 'neutral' -or $_.Arch -eq $dep.Arch)
             })
         }
-        else { $installed = @(Get-AppxPackage -Name $dep.Name -ErrorAction SilentlyContinue | Where-Object { [version]$_.Version -ge $dep.MinVersion -and (-not $dep.Publisher -or $_.Publisher -eq $dep.Publisher) -and ($_.Architecture.ToString() -eq 'Neutral' -or $_.Architecture.ToString() -eq $dep.Arch) }) }
+        else {
+            # Cache raw results by name for this preflight only. Each edge has its own constraints.
+            if (-not $UserPackages.ContainsKey($dep.Name)) {
+                $UserPackages[$dep.Name] = @(Get-AppxPackage -Name $dep.Name -ErrorAction SilentlyContinue)
+            }
+            $installed = @($UserPackages[$dep.Name] | Where-Object {
+                [version]$_.Version -ge $dep.MinVersion -and (-not $dep.Publisher -or $_.Publisher -eq $dep.Publisher) -and
+                ($_.Architecture.ToString() -eq 'Neutral' -or $_.Architecture.ToString() -eq $dep.Arch)
+            })
+        }
         if ($installed.Count -eq 0) { $missing += $dep }
     }
     return [pscustomobject]@{ Required = $required; Missing = $missing }
@@ -883,16 +834,6 @@ function Get-PackageDependencyState {
 function Format-MissingDependency {
     param([Parameter(Mandatory)] $Dependency, [Parameter(Mandatory)] $Package)
     return "Missing dependency '$($Dependency.Name)' version $($Dependency.MinVersion) or newer for '$($Package.Identity.Name)' ($($Dependency.Arch))."
-}
-
-function Test-OptionalAppDependency {
-    # Returns $true when an optional app's dependencies are satisfied; otherwise logs them and counts a partial failure.
-    param([Parameter(Mandatory)] $Package, [object[]] $Frameworks)
-    $missing = @((Get-PackageDependencyState -Package $Package -Frameworks $Frameworks).Missing)
-    if ($missing.Count -eq 0) { return $true }
-    foreach ($dep in $missing) { Write-Log "Skipping $($Package.File.Name): $(Format-MissingDependency $dep $Package)" 'WARN' }
-    Add-Failure "Skipped $($Package.Identity.Name): missing dependencies"
-    return $false
 }
 
 function Get-ProvisionedIdentity {
@@ -929,7 +870,12 @@ function Find-InstalledFramework {
     $offered = if ($App -and $Identity.PSObject.Properties['PayloadVersion'] -and $Identity.PayloadVersion) { $Identity.PayloadVersion } else { $Identity.Version }
     $packages = if ($Scope -eq 'AllUsers') { Get-AppxPackage -AllUsers -Name $Identity.Name -ErrorAction SilentlyContinue } else { Get-AppxPackage -Name $Identity.Name -ErrorAction SilentlyContinue }
     # A current-user copy that needs repair must not suppress re-registration.
-    return @($packages | Where-Object { $_.Publisher -eq $Identity.Publisher -and ($App -or $_.Architecture.ToString() -eq $Identity.Arch) -and (Test-SameOrNewerVersion $Identity.Name ([version]$_.Version) $offered) -and ($Scope -ne 'CurrentUser' -or [string]$_.Status -eq 'Ok') } |
+    return @($packages | Where-Object {
+        $_.Name -eq $Identity.Name -and $_.Publisher -eq $Identity.Publisher -and
+        ($App -or $_.Architecture.ToString() -eq $Identity.Arch) -and
+        (Test-SameOrNewerVersion $Identity.Name ([version]$_.Version) $offered) -and
+        ($Scope -ne 'CurrentUser' -or [string]$_.Status -eq 'Ok')
+    } |
         Sort-Object { [version]$_.Version } -Descending)
 }
 
@@ -943,13 +889,13 @@ function Test-InstallResult {
     if (-not $script:IsSystem -and @($Applications).Count -gt 0) {
         $verified = 0
         foreach ($app in $Applications) {
-            $registered = @(Get-AppxPackage -Name $app.Identity.Name -ErrorAction SilentlyContinue | Where-Object { [string]$_.Status -eq 'Ok' })
+            $registered = @(Find-InstalledFramework -Identity $app.Identity -Scope CurrentUser -App)
             # Windows can still be servicing a package it registered moments ago, for example adding a language
             # resource pack, and leaves it out of the list meanwhile. Seen on 2026-11-24: App Installer was registered
             # with status Ok, missing in the same second while its Swedish resource pack was added, then Ok again.
             for ($wait = 1; $registered.Count -eq 0 -and $wait -le $script:RegistrationGraceSeconds; $wait++) {
                 Start-Sleep -Seconds 1
-                $registered = @(Get-AppxPackage -Name $app.Identity.Name -ErrorAction SilentlyContinue | Where-Object { [string]$_.Status -eq 'Ok' })
+                $registered = @(Find-InstalledFramework -Identity $app.Identity -Scope CurrentUser -App)
                 if ($registered.Count -gt 0) { Write-Log "$($app.Identity.Name) was registered after $wait more second(s)" -Quiet }
             }
             if ($registered.Count -gt 0) {
@@ -973,7 +919,8 @@ function Test-InstallResult {
     # Frameworks' own dependencies count too: an app can rely on them through a framework.
     foreach ($pkg in @($Applications) + @($Frameworks)) {
         $isApp = $appNames -contains $pkg.Identity.Name
-        if ($isApp -and -not ($provisioned | Where-Object { $_.Name -eq $pkg.Identity.Name -and $_.Family -eq $pkg.Identity.Family })) {
+        if ($isApp -and -not (Find-InstalledFramework -Identity $pkg.Identity -Scope Provisioned -App)) {
+            if ($script:IsSystem -and $pkg.Identity.Name -eq 'Microsoft.WindowsStore') { $storeRegistered = $false }
             $problems++
             Write-Log "Not provisioned for new users after installation: $($pkg.Identity.Name)" 'ERROR'
             Add-Failure "$($pkg.Identity.Name) is not provisioned for new users"
@@ -998,16 +945,28 @@ function Test-InstallResult {
 }
 
 function Get-DependencyInstallOrder {
-    param([object[]] $Frameworks, [object[]] $Applications)
+    param([object[]] $Frameworks, [object[]] $Applications, [hashtable] $States = @{}, [hashtable] $UserPackages = @{})
+    # Resolve each package once per preflight. Only commit a companion's order after its entire graph passes.
     $ordered = New-Object System.Collections.Generic.List[object]
     $pending = New-Object System.Collections.Generic.List[object]
-    foreach ($pkg in $Frameworks) { $pending.Add($pkg) }
-    $allPackages = @($Frameworks) + @($Applications)
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    foreach ($app in $Applications) { $queue.Enqueue($app) }
+    if (-not $Applications.Count) {
+        foreach ($fw in $Frameworks) { $pending.Add($fw); $queue.Enqueue($fw) }
+    }
     $edges = @{}
-    foreach ($pkg in $allPackages) {
-        $state = Get-PackageDependencyState -Package $pkg -Frameworks $Frameworks
-        if (@($state.Missing).Count -gt 0) { throw "$(Format-MissingDependency @($state.Missing)[0] $pkg) Add the matching framework package to the package directory." }
-        $edges[$pkg.File.FullName] = @($state.Required)
+    while ($queue.Count) {
+        $pkg = $queue.Dequeue()
+        $path = $pkg.File.FullName
+        if (-not $States.ContainsKey($path)) {
+            $States[$path] = Get-PackageDependencyState -Package $pkg -Frameworks $Frameworks -UserPackages $UserPackages
+        }
+        $state = $States[$path]
+        if ($state.Missing.Count) { throw "$(Format-MissingDependency $state.Missing[0] $pkg) Add the matching framework package to the package directory." }
+        $edges[$path] = $state.Required
+        foreach ($fw in $state.Required) {
+            if (-not $pending.Contains($fw)) { $pending.Add($fw); $queue.Enqueue($fw) }
+        }
     }
     while ($pending.Count -gt 0) {
         $next = @($pending | Where-Object { $blocked = $false; foreach ($dependency in $edges[$_.File.FullName]) { if ($pending.Contains($dependency)) { $blocked = $true } }; -not $blocked } | Sort-Object { $_.File.Name } | Select-Object -First 1)
@@ -1015,23 +974,6 @@ function Get-DependencyInstallOrder {
         $ordered.Add($next[0]); $null = $pending.Remove($next[0])
     }
     return $ordered.ToArray()
-}
-
-function Select-RequiredFramework {
-    # Keeps the frameworks the apps declare, directly or through another kept framework.
-    param([object[]] $Frameworks, [object[]] $Applications)
-    $required = New-Object System.Collections.Generic.List[object]
-    $pending = New-Object System.Collections.Generic.Queue[object]
-    foreach ($app in $Applications) { $pending.Enqueue($app) }
-    while ($pending.Count -gt 0) {
-        foreach ($fw in @((Get-PackageDependencyState -Package $pending.Dequeue() -Frameworks $Frameworks).Required)) {
-            if (-not $required.Contains($fw)) { $required.Add($fw); $pending.Enqueue($fw) }
-        }
-    }
-    $unused = @($Frameworks | Where-Object { -not $required.Contains($_) })
-    foreach ($fw in $unused) { Write-Log "Skipping framework no app declares: $($fw.File.Name)" -Quiet }
-    if ($unused.Count -gt 0) { Write-Log "Skipping $($unused.Count) framework package(s) that no app needs" -Quiet:$script:IsOnline }
-    return $required.ToArray()
 }
 
 function Find-License {
@@ -1087,10 +1029,13 @@ function Copy-LicenseToFolder {
     param([Parameter(Mandatory)][string] $Path, [Parameter(Mandatory)][string] $Destination, [Parameter(Mandatory)][string] $Family)
     $target = Join-Path $Destination ($Family + '.xml')
     $source = [IO.Path]::GetFullPath($Path)
-    if ([string]::Equals($source, [IO.Path]::GetFullPath($target), [StringComparison]::OrdinalIgnoreCase)) { return $target }
-    if ([string]::Equals([IO.Path]::GetDirectoryName($source).TrimEnd('\'), [IO.Path]::GetFullPath($Destination).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $source }
+    if ([string]::Equals([IO.Path]::GetDirectoryName($source).TrimEnd('\'), [IO.Path]::GetFullPath($Destination).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Item OK 'App Installer license' "reused $([IO.Path]::GetFileName($source))"
+        return $source
+    }
     Copy-Item -LiteralPath $source -Destination $target -Force
     Write-Log "Copied the license $([IO.Path]::GetFileName($source)) into the package folder as $([IO.Path]::GetFileName($target))" -Quiet
+    Write-Item OK 'App Installer license' 'copied from local files'
     return $target
 }
 
@@ -1207,13 +1152,16 @@ function Invoke-Deployment {
         [Parameter(Mandatory)][string] $Command,
         [Parameter(Mandatory)][hashtable] $Parameters,
         [string] $Activity = $Command,
-        [string] $Detail
+        [string] $Detail,
+        [int] $SlowAfterSeconds = 60
     )
-    if (-not $script:LiveUi) { $null = & $Command @Parameters; return }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $async = $null
-    $shell = [powershell]::Create()
+    $shell = $null
+    $reportedSlow = $false
     try {
+        if (-not $script:LiveUi) { $null = & $Command @Parameters; return }
+        $shell = [powershell]::Create()
         $null = $shell.AddCommand($Command).AddParameters($Parameters)
         $async = $shell.BeginInvoke()
         while (-not $async.IsCompleted) {
@@ -1222,6 +1170,10 @@ function Invoke-Deployment {
             if ($count -gt 0) {
                 $record = $shell.Streams.Progress[$count - 1]
                 if ($record.PercentComplete -gt 0 -and $record.PercentComplete -le 100) { $fraction = $record.PercentComplete / 100 }
+            }
+            if (-not $reportedSlow -and $timer.Elapsed.TotalSeconds -ge $SlowAfterSeconds) {
+                $reportedSlow = $true
+                Write-Log "Windows is still working on $Activity ($Detail). This step can take several minutes. Leave the installer open."
             }
             Show-Activity -Text $Activity -Fraction $fraction -Detail (('{0}  {1}' -f $Detail, (Format-Clock $timer.Elapsed)).Trim())
             Start-Sleep -Milliseconds 120
@@ -1237,7 +1189,8 @@ function Invoke-Deployment {
     }
     finally {
         if ($async -and -not $async.IsCompleted) { try { $shell.Stop() } catch { } }
-        $shell.Dispose()
+        if ($shell) { $shell.Dispose() }
+        Write-Log ("{0} for {1}, elapsed {2:N1} s" -f $Command, $Activity, $timer.Elapsed.TotalSeconds) -Quiet
     }
 }
 
@@ -1360,7 +1313,7 @@ function Install-OnePackage {
                         elseif ($msg -match 'higher version (\d+(?:\.\d+){1,3})') { $present = $Matches[1] }
                     }
                     # A newer copy exists on the machine but this user has none: register that copy instead.
-                    $healthy = @(Get-AppxPackage -Name $Package.Identity.Name -ErrorAction SilentlyContinue | Where-Object { [string]$_.Status -eq 'Ok' })
+                    $healthy = @(Find-InstalledFramework -Identity $Package.Identity -Scope CurrentUser -App:$isApp)
                     if ($isApp -and $Package.Identity.Family -and $healthy.Count -eq 0) {
                         try {
                             Invoke-Deployment -Command 'Add-AppxPackage' -Parameters @{ RegisterByFamilyName = $true; MainPackage = $Package.Identity.Family } -Activity $title -Detail "${position}registering the installed copy"
@@ -2183,6 +2136,8 @@ function Save-OnlinePackage {
         }
     }
 
+    # Recheck after verification. A damaged same-size copy needs a full replacement alongside it.
+    Assert-DiskSpace -Destination $Destination -DownloadBytes $p.Size
     # One temporary file per package: a retry resumes it instead of starting again.
     $part = Join-Path $Destination (([guid]::NewGuid().ToString('N')) + '.part' + $p.Extension)
     $totalMb = $p.Size / 1MB
@@ -2271,6 +2226,7 @@ function Save-OnlinePackages {
         [Parameter(Mandatory)][string] $OsArch,
         [Parameter(Mandatory)][int] $Build,
         [int] $Revision = 0,
+        [hashtable] $MetadataCache = @{},
         # Download-only: the folder must hold every framework the apps declare, so one the service does not offer is a
         # failure. An install can still use a framework the PC already has.
         [switch] $RequireComplete
@@ -2306,7 +2262,7 @@ function Save-OnlinePackages {
         if ($rank -gt 0) { $p | Add-Member -NotePropertyName Rank -NotePropertyValue $rank -PassThru -Force }
     }
 
-    # Frameworks: newest version per name+arch. Apps: every offered version, best first (highest Store PackageRank,
+    # Keep framework fallback versions as well as ranked app candidates (highest Store PackageRank,
     # then newest version, best arch). The service offers the same list to every Windows build, so an app's
     # Windows requirement is only known once its manifest has been read.
     $appCandidates = @{}
@@ -2314,9 +2270,7 @@ function Save-OnlinePackages {
     foreach ($g in ($usable | Group-Object { $_.Identity.Name })) {
         if ($g.Group | Where-Object IsFramework) {
             [void]$script:OnlineFrameworkNames.Add($g.Name)
-            foreach ($a in ($g.Group | Group-Object { $_.Identity.Arch })) {
-                $fwPkgs.Add(($a.Group | Sort-Object { $_.Identity.Version } -Descending | Select-Object -First 1))
-            }
+            foreach ($candidate in ($g.Group | Sort-Object { $_.Identity.Version } -Descending)) { $fwPkgs.Add($candidate) }
         }
         else {
             $sorted = @($g.Group | Sort-Object @{ Expression = { $_.PackageRank }; Descending = $true },
@@ -2367,7 +2321,7 @@ function Save-OnlinePackages {
                 break
             }
             Write-Log "$($p.Moniker)$($p.Extension) does not support Windows build $Build.$Revision on $OsArch; trying an older version" 'WARN' -Console "$($p.Identity.Name) $($p.Identity.Version) needs a newer Windows version; trying an older one"
-            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+            # Keep cached packages for other targets. Owned temporary folders are cleaned up as a unit.
         }
         if (-not $chosen) {
             if ($fam -eq $script:StoreFamily) { throw "The Store service offers no Microsoft Store version that supports Windows build $Build.$Revision on $OsArch" }
@@ -2376,6 +2330,7 @@ function Save-OnlinePackages {
             Write-Log "Requested app unavailable: $fam. This run is incomplete." 'WARN'
             continue
         }
+        $MetadataCache[$chosen.File.FullName] = @{ Length = $chosen.File.Length; Modified = $chosen.File.LastWriteTimeUtc; Identity = $chosen.Metadata }
         $downloaded.Add($chosen.File)
         $hashes[$chosen.File.Name] = $chosen.Package.Sha256
         $pendingManifests.Enqueue($chosen)
@@ -2387,12 +2342,34 @@ function Save-OnlinePackages {
     # Declared frameworks the service does not offer (name, minimum version, architecture). Installing can still work
     # when the PC already has them; an offline folder (-RequireComplete) is incomplete without them.
     $unsatisfied = [ordered]@{}
+    $incompatible = @{}
     while ($pendingManifests.Count -gt 0) {
         $item = $pendingManifests.Dequeue()
         foreach ($dep in $item.Metadata.Dependencies) {
             $expectedFamily = if ($dep.Publisher) { $dep.Name + '_' + (Get-PublisherId $dep.Publisher) } else { $null }
             $matching = @($fwPkgs | Where-Object { $_.Identity.Name -eq $dep.Name -and (-not $expectedFamily -or $_.Identity.Family -eq $expectedFamily) -and ($_.Identity.Arch -eq 'neutral' -or $_.Identity.Arch -eq $dep.Arch) -and $_.Identity.Version -ge $dep.MinVersion })
-            if ($matching.Count -eq 0) {
+            $satisfied = $false
+            foreach ($fw in $matching) {
+                if ($neededFw.Contains($fw)) { $satisfied = $true; break }
+                if ($incompatible.ContainsKey($fw.Moniker)) { continue }
+                $fwFile = Save-OnlinePackage -Package $fw -Destination $Destination -DeviceAttributes $attrs
+                $meta = Get-PackageMetadata -Path $fwFile.FullName -OsArch $OsArch -Build $Build -Revision $Revision
+                if (-not $meta.Supported -or $meta.Name -ne $dep.Name -or
+                    ($dep.Publisher -and $meta.Publisher -ne $dep.Publisher) -or
+                    $meta.Arch -ne $fw.Identity.Arch -or $meta.Version -ne $fw.Identity.Version) {
+                    Write-Log "Skipping incompatible framework $($fw.Moniker) for $($item.Package.Identity.Name)" 'WARN'
+                    $incompatible[$fw.Moniker] = $true
+                    continue
+                }
+                $neededFw.Add($fw)
+                $downloaded.Add($fwFile)
+                $hashes[$fwFile.Name] = $fw.Sha256
+                $MetadataCache[$fwFile.FullName] = @{ Length = $fwFile.Length; Modified = $fwFile.LastWriteTimeUtc; Identity = $meta }
+                $pendingManifests.Enqueue([pscustomobject]@{ Package = $fw; File = $fwFile; Metadata = $meta })
+                $satisfied = $true
+                break
+            }
+            if (-not $satisfied) {
                 $key = '{0} {1} or newer ({2})' -f $dep.Name, $dep.MinVersion, $dep.Arch
                 if (-not $unsatisfied.Contains($key)) {
                     $unsatisfied[$key] = $true
@@ -2400,20 +2377,9 @@ function Save-OnlinePackages {
                     if ($RequireComplete) { Add-Failure "Framework not offered: $key" }
                 }
             }
-            foreach ($fw in $matching) {
-                if ($neededFw.Contains($fw)) { continue }
-                $neededFw.Add($fw)
-                $fwFile = Save-OnlinePackage -Package $fw -Destination $Destination -DeviceAttributes $attrs
-                $downloaded.Add($fwFile)
-                $hashes[$fwFile.Name] = $fw.Sha256
-                $pendingManifests.Enqueue([pscustomobject]@{ Package = $fw; File = $fwFile; Metadata = (Get-PackageMetadata -Path $fwFile.FullName -OsArch $OsArch -Build $Build -Revision $Revision) })
-            }
         }
     }
     Clear-LiveLine
-    foreach ($fw in $fwPkgs) {
-        if (-not $neededFw.Contains($fw)) { Write-Log "Not downloading $($fw.Moniker)$($fw.Extension): no requested app declares it" -Quiet }
-    }
     $totalMb = [math]::Round(($downloaded | Measure-Object -Property Length -Sum).Sum / 1MB, 1)
     Write-Log "Downloaded $($downloaded.Count) package(s), $totalMb MB" -Console ("{0} package(s), {1:N1} MB, hashes and Microsoft signatures verified" -f $downloaded.Count, $totalMb)
     $manifest = [ordered]@{
@@ -2485,39 +2451,10 @@ try {
         return 7
     }
 
-    # -CollectLogs asks for administrator rights too (they show the provisioned packages), but works without them.
-    if (-not $DownloadOnly -and -not (Test-IsElevated)) {
-        # Windows ran the UAC relaunch without administrator rights, for example for a standard user while UAC is
-        # turned off. Asking again would open window after window, each one waiting for the next.
-        $relaunched = $script:BoundParams.ContainsKey('ElevatedRelaunch') -and [bool]$script:BoundParams['ElevatedRelaunch']
-        if ($relaunched) {
-            if (-not $CollectLogs) {
-                Write-StatusLine 'FAIL' 'Windows started the installer without administrator rights. Sign in with an administrator account, or start PowerShell with Run as administrator, then run it again.'
-                return 1
-            }
-            Write-StatusLine 'WARN' 'Collecting without administrator rights; some package lists will be missing.'
-        }
-        elseif (-not (Test-CanPromptForElevation)) {
-            if (-not $CollectLogs) {
-                Write-StatusLine 'FAIL' 'Run this script as Administrator.'
-                return 1
-            }
-        }
-        else {
-            try {
-                $elevatedCode = Invoke-Relaunch -Elevate
-                # The elevated window waited for Enter itself; this window need not wait as well.
-                $Invocation.PauseHandled = $true
-                return $elevatedCode
-            }
-            catch {
-                if (-not $CollectLogs) {
-                    Write-StatusLine 'FAIL' "Administrator rights are required ($($_.Exception.Message))."
-                    return 1
-                }
-                Write-StatusLine 'WARN' 'Collecting without administrator rights; some package lists will be missing.'
-            }
-        }
+    # Never start an elevated copy. Downloads and limited diagnostics work as a standard user.
+    if (-not $DownloadOnly -and -not $CollectLogs -and -not (Test-IsElevated)) {
+        Write-StatusLine 'FAIL' 'Installation requires administrator rights. Right-click Install-Store.cmd and choose Run as administrator, or start Windows PowerShell as Administrator and run the installer there.'
+        return 1
     }
 
     # Appx/DISM cmdlets need 64-bit Windows PowerShell: relaunch from 32-bit hosts or PowerShell 7.
@@ -2559,15 +2496,7 @@ try {
         Write-StatusLine 'FAIL' '-NoProvision cannot be used as SYSTEM (per-user install is not possible for SYSTEM).'
         return 7
     }
-    # A standard user started the installer and an administrator approved the UAC prompt: this window runs as that
-    # administrator. Provisioning still reaches the user who started it; a per-user install would not.
     $runAs = "$env:USERDOMAIN\$env:USERNAME"
-    $launchedBy = if ($script:BoundParams.ContainsKey('LaunchedBy')) { [string]$script:BoundParams['LaunchedBy'] } else { '' }
-    if ($launchedBy -eq $runAs -or $DownloadOnly) { $launchedBy = '' }
-    if ($launchedBy -and -not $script:DoProvision) {
-        Write-StatusLine 'FAIL' "This window runs as $runAs, the administrator who approved the UAC prompt, not as $launchedBy. With -NoProvision only $runAs would get the apps. Run the installer without -NoProvision: it installs them for every account, including $launchedBy."
-        return 7
-    }
 
     # Log dir: requested/default location, falling back to %TEMP% (e.g. packages on read-only media)
     $tempLogDir = Join-Path ([IO.Path]::GetTempPath()) 'StoreInstall-Logs'
@@ -2598,27 +2527,36 @@ try {
     $pkgBuild = if ($TargetBuild) { $TargetBuild } else { $build }
     $pkgRevision = if ($TargetBuild) { 0 } else { $revision }
     $extensions = @('.appx', '.msix', '.appxbundle', '.msixbundle')
-    $localPkgs = @(if ($WorkDir) {
-            Get-ChildItem -LiteralPath $WorkDir -File |
-                Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } |
-                Sort-Object Name
-        })
+    $metadataCache = @{}
+    $families = @($script:StoreFamily) + $script:OptionalFamilies
+    if (-not $SkipWinget) { $families += $script:WingetFamily }
+
+    $localPkgs = @()
     $hasLocalStore = $false
     $ignoredLocalStore = $false
-    if ($Source -eq 'Auto' -and -not $DownloadOnly) {
+    if ($WorkDir -and -not $DownloadOnly -and $Source -ne 'Online') {
+        if (Test-Path -LiteralPath (Join-Path $WorkDir 'store-packages.json') -PathType Leaf) {
+            # Validate before reading or caching any archive metadata. Ignore unlisted files.
+            try { $localPkgs = @(Test-OfflineManifest -Directory $WorkDir -OsArch $osArch -Build $build -Families $families) }
+            catch { Write-Log "Invalid offline package set: $($_.Exception.Message)" 'ERROR'; return (Complete-Run 4) }
+        }
+        elseif ($Source -eq 'Local') {
+            $localPkgs = @(Get-ChildItem -LiteralPath $WorkDir -File |
+                Where-Object { $extensions -contains $_.Extension } | Sort-Object Name)
+        }
+        else {
+            $ignoredLocalStore = [bool](Get-ChildItem -LiteralPath $WorkDir -File |
+                Where-Object { $extensions -contains $_.Extension } | Select-Object -First 1)
+        }
+    }
+    if ($Source -eq 'Auto') {
         foreach ($localPackage in $localPkgs) {
             try {
                 $localIdentity = Get-PackageMetadata -Path $localPackage.FullName -OsArch $osArch -Build $build -Revision $revision
+                $metadataCache[$localPackage.FullName] = @{ Length = $localPackage.Length; Modified = $localPackage.LastWriteTimeUtc; Identity = $localIdentity }
                 if ($localIdentity.Supported -and $localIdentity.Name -eq 'Microsoft.WindowsStore' -and (Get-ArchRank -Arch $localIdentity.Arch -OsArch $osArch -Build $build) -gt 0) { $hasLocalStore = $true; break }
             }
             catch { Write-Log "Cannot inspect local candidate '$($localPackage.Name)': $($_.Exception.Message)" 'WARN' }
-        }
-        # Auto uses a folder only when a download made it (store-packages.json). A Store package on its own is often
-        # a leftover from another guide in the folder the scripts were saved to, such as Downloads: an older Store
-        # without its frameworks or companion apps, which would stop the install or leave it incomplete.
-        if ($hasLocalStore -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'store-packages.json') -PathType Leaf)) {
-            $hasLocalStore = $false
-            $ignoredLocalStore = $true
         }
     }
     $online = $DownloadOnly -or $Source -eq 'Online' -or ($Source -eq 'Auto' -and -not $hasLocalStore)
@@ -2640,9 +2578,6 @@ try {
 
     $script:LicenseDirs = @($WorkDir | Where-Object { $_ })
 
-    $families = @($script:StoreFamily) + $script:OptionalFamilies
-    if (-not $SkipWinget) { $families += $script:WingetFamily }
-
     $title = "Microsoft Store installer for Windows LTSC $script:Version"
     Write-Host ''
     Write-Host "  $title" -ForegroundColor Cyan
@@ -2650,12 +2585,11 @@ try {
     $mode = if ($DownloadOnly) { 'Download only (nothing is installed)' }
         elseif ($script:IsSystem) { 'New users (running as SYSTEM: provisioning only)' }
         elseif (-not $script:DoProvision) { 'This user only' }
-        elseif ($launchedBy) { "This user, $launchedBy and new users" }
         else { 'This user and new users' }
     foreach ($field in @(
             @('Windows', "$osName (build $build.$revision, $osArch)"),
             $(if ($TargetBuild -or $TargetArch) { ,@('Target', "build $pkgBuild, $pkgArch (packages for another machine)") }),
-            @('Account', $(if ($launchedBy) { "$runAs (approved the UAC prompt for $launchedBy)" } else { $runAs })),
+            @('Account', $runAs),
             @('Source', $(if ($online) { 'Microsoft Store delivery service (online)' } else { "Local folder: $WorkDir" })),
             @('Install', $mode),
             @('Apps', (($families | ForEach-Object { $script:AppTitles[$_ -replace '_.*$'] }) -join ', ')),
@@ -2694,10 +2628,10 @@ try {
         }
 
         Write-Section 'Downloading packages from Microsoft'
-        $localHint = "The folder $WorkDir has Microsoft Store packages but no store-packages.json. To install those files instead, run the installer with -Source Local."
+        $localHint = "The folder $WorkDir has package files but no store-packages.json. To install those files instead, run the installer with -Source Local."
         if ($ignoredLocalStore) { Write-Log "Not using the local packages: $localHint" -Console $localHint }
         try {
-            $all = @(Save-OnlinePackages -Destination $pkgDir -Families $families -OsArch $pkgArch -Build $pkgBuild -Revision $pkgRevision -RequireComplete:$DownloadOnly)
+            $all = @(Save-OnlinePackages -Destination $pkgDir -Families $families -OsArch $pkgArch -Build $pkgBuild -Revision $pkgRevision -RequireComplete:$DownloadOnly -MetadataCache $metadataCache)
         }
         catch {
             Clear-LiveLine
@@ -2732,18 +2666,6 @@ try {
             Write-Log 'No WorkDir for local packages (use -WorkDir).' 'ERROR'
             return (Complete-Run 4)
         }
-        if (Test-Path -LiteralPath (Join-Path $WorkDir 'store-packages.json') -PathType Leaf) {
-            $all = @(Test-OfflineManifest -Directory $WorkDir -OsArch $osArch -Build $build -Families $families)
-        }
-        # Only unblock packages selected for this installation, not unrelated files in WorkDir.
-        $unblockErr = @()
-        $all | Unblock-File -ErrorAction SilentlyContinue -ErrorVariable unblockErr
-        if ($unblockErr.Count -gt 0) {
-            foreach ($e in $unblockErr) { Write-Log "Unblock-File warning: $($e.Exception.Message)" 'WARN' }
-        }
-        else {
-            Write-Log 'Unblocked files in work directory (Mark-of-the-Web)' -Quiet
-        }
     }
 
     if ($all.Count -eq 0) {
@@ -2760,7 +2682,17 @@ try {
 
     foreach ($f in $all) {
         Show-Activity -Text 'Reading packages' -Detail $f.Name
-        try { $id = Get-PackageMetadata -Path $f.FullName -OsArch $osArch -Build $build -Revision $revision }
+        try {
+            $cached = $metadataCache[$f.FullName]
+            if ($cached) {
+                $f.Refresh()
+                if (-not $f.Exists -or $cached.Length -ne $f.Length -or $cached.Modified -ne $f.LastWriteTimeUtc) {
+                    throw 'Package changed after verification. Run the installer again.'
+                }
+                $id = $cached.Identity
+            }
+            else { $id = Get-PackageMetadata -Path $f.FullName -OsArch $osArch -Build $build -Revision $revision }
+        }
         catch { Write-Log "Cannot read package '$($f.Name)': $($_.Exception.Message)" 'ERROR'; return (Complete-Run 4) }
         if (-not $id.Supported) { Write-Log "Skipping package requiring a newer Windows version: $($f.Name)" 'WARN'; continue }
         $rank = Get-ArchRank -Arch $id.Arch -OsArch $osArch -Build $build
@@ -2816,17 +2748,33 @@ try {
         $uniqueFw[$key] = Select-NewerPackage $uniqueFw[$key] $fw
     }
     try {
-        # Optional apps with unmet dependencies are skipped (partial failure) so they cannot block the Store.
-        $fwCandidates = @($uniqueFw.Values)
-        if ($purchase -and -not (Test-OptionalAppDependency $purchase $fwCandidates)) { $purchase = $null }
-        if ($xboxId -and -not (Test-OptionalAppDependency $xboxId $fwCandidates)) { $xboxId = $null }
-        if ($winget -and -not (Test-OptionalAppDependency $winget $fwCandidates)) { $winget = $null }
-        $apps = @(@($store, $purchase, $xboxId, $winget) | Where-Object { $null -ne $_ })
-        $fwCandidates = @(Select-RequiredFramework -Frameworks $fwCandidates -Applications $apps)
-        $sortedFw = @(Get-DependencyInstallOrder -Frameworks $fwCandidates -Applications $apps)
+        $states = @{}
+        $userPackages = @{}
+        $apps = @()
+        $sortedFw = @()
+        foreach ($app in @($store, $purchase, $xboxId, $winget)) {
+            if (-not $app) { continue }
+            try {
+                $order = @(Get-DependencyInstallOrder -Frameworks @($uniqueFw.Values) -Applications @($app) -States $states -UserPackages $userPackages)
+            }
+            catch {
+                if ($app -eq $store) { throw }
+                Write-Log "Skipping $($app.File.Name): $($_.Exception.Message)" 'WARN'
+                Add-Failure "Skipped $($app.Identity.Name): dependency validation failed"
+                continue
+            }
+            $apps += $app
+            foreach ($fw in $order) { if ($sortedFw -notcontains $fw) { $sortedFw += $fw } }
+        }
     }
     catch { Write-Log $_.Exception.Message 'ERROR'; return (Complete-Run 4) }
     if (-not $online) {
+        foreach ($fw in $frameworks) {
+            if ($sortedFw -notcontains $fw) { Write-Log "Skipping unselected framework: $($fw.File.Name)" -Quiet }
+        }
+        $unblockErr = @()
+        @($sortedFw + $apps) | ForEach-Object { $_.File } | Unblock-File -ErrorAction SilentlyContinue -ErrorVariable unblockErr
+        foreach ($e in $unblockErr) { Write-Log "Unblock-File warning: $($e.Exception.Message)" 'WARN' }
         Write-Log "Selected $($apps.Count) app(s) and $($sortedFw.Count) framework(s)" -Console "$($apps.Count) app(s) and $($sortedFw.Count) framework(s) ready to install"
     }
 
@@ -2862,6 +2810,7 @@ try {
         if (-not (Test-InstallResult -Applications $installedApps.ToArray() -Frameworks $sortedFw)) { $storeOk = $false }
     }
     catch {
+        if ($script:IsSystem) { $storeOk = $false }
         Write-Log "Verification FAILED: $(Format-ErrorText $_.Exception.Message)" 'ERROR'
         Add-Failure 'Installation could not be verified'
     }
@@ -2892,7 +2841,7 @@ finally {
 # Only the last value is the exit code (guards against stray pipeline output).
 $StoreLtscExitCode = @($StoreLtscExitCode) | Select-Object -Last 1
 $StoreLtscExitCode = if ($StoreLtscExitCode -is [int]) { $StoreLtscExitCode } else { 7 }
-if ($PauseAtEnd -and -not $StoreLtscInvocation.PauseHandled) {
+if ($PauseAtEnd) {
     # Only a person at the console can press Enter: never wait on redirected input (CI, scheduled tasks), and
     # -NonInteractive makes Read-Host fail instead of waiting.
     try { if (-not [Console]::IsInputRedirected) { $null = Read-Host '  Press Enter to close this window' } } catch { }
@@ -2906,8 +2855,8 @@ $global:LASTEXITCODE = $StoreLtscExitCode
 # An outer param block would bind variables in the caller's scope under Invoke-Expression.
 # Convert supported named arguments to a splat inside this private child scope instead.
 $forward = @{}
-$stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'LaunchedBy','ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
-$switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'ElevatedRelaunch', 'Verbose', 'Debug')
+$stringParameters = @('WorkDir', 'LogDir', 'Source', 'DownloadDir', 'DownloadTimeoutSeconds', 'TargetBuild', 'TargetArch', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable')
+$switchParameters = @('DownloadOnly', 'KeepDownloads', 'NoProvision', 'SkipWinget', 'FixServices', 'CollectLogs', 'PauseAtEnd', 'Verbose', 'Debug')
 $optionError = $null
 try {
 if (@($InvocationArguments | Where-Object { @('-?', '/?', '-h', '-help', '--help') -contains [string]$_ }).Count -gt 0) {
@@ -2915,6 +2864,7 @@ if (@($InvocationArguments | Where-Object { @('-?', '/?', '-h', '-help', '--help
             '',
             "  Microsoft Store installer for Windows LTSC $StoreLtscVersion",
             '',
+            '  For installation, open Windows PowerShell as administrator first.',
             '  Install:    irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1 | iex',
             '  Options:    & ([scriptblock]::Create((irm <same url>))) -SkipWinget',
             '',
@@ -2945,11 +2895,18 @@ for ($index = 0; $index -lt $InvocationArguments.Count; $index++) {
     $argument = [string]$InvocationArguments[$index]
     if ($argument -notmatch '^-(?<Name>[a-zA-Z]+)(?::(?<Value>.*))?$') { throw "Expected a named parameter, received '$argument'." }
     $name = $Matches.Name
+    if ($forward.ContainsKey($name) -and $name -in @('DownloadOnly', 'CollectLogs', 'FixServices', 'NoProvision', 'SkipWinget')) {
+        throw "Duplicate mode option -$name. Specify it only once."
+    }
     $inlineValue = [string]$Matches.Value   # $null when the option has no ":value"
     if ($stringParameters -contains $name) {
         if ($argument.Contains(':') -and $inlineValue -ne '') { $forward[$name] = $inlineValue }
         else {
             if (++$index -ge $InvocationArguments.Count) { throw "Missing value for -$name." }
+            if ([string]$InvocationArguments[$index] -match '^-(?<NextOption>[a-zA-Z]+)(:.*)?$' -and
+                ($stringParameters -contains $Matches.NextOption -or $switchParameters -contains $Matches.NextOption)) {
+                throw "Missing value for -$name before $($InvocationArguments[$index])."
+            }
             $forward[$name] = $InvocationArguments[$index]
         }
         # No option value can contain a quotation mark: Windows paths cannot. One arrives when a quoted path ends in a

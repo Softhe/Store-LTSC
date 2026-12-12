@@ -9,7 +9,8 @@ foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.
     if ($node.Name -in $names) { Invoke-Expression $node.Extent.Text }
 }
 function Write-Log { param($Message, $Level) }
-function Get-AppxPackage { param($Name, $ErrorAction) return @() }
+$script:UserQueries = 0
+function Get-AppxPackage { param($Name, $ErrorAction) $script:UserQueries++; return @() }
 function Get-AppxProvisionedPackage { param([switch]$Online, $ErrorAction) return $script:ProvisionedFixtures }
 function Assert { param($Condition, $Message) if (-not $Condition) { throw $Message } }
 Add-Type -AssemblyName System.IO.Compression
@@ -52,6 +53,13 @@ try {
     $app = New-Fixture 'Test.App' 'x64' -Dependencies '<PackageDependency Name="Test.Top" Publisher="CN=Test" MinVersion="1.0.0.0"/>'
     $order = @(Get-DependencyInstallOrder @($top, $base) @($app))
     Assert ($order[0].Identity.Name -eq 'Test.Base' -and $order[1].Identity.Name -eq 'Test.Top') 'Frameworks must install in dependency order.'
+    $states = @{}; $users = @{}; $script:UserQueries = 0
+    $second = New-Fixture 'Test.Other' 'x64' -Dependencies $dep
+    foreach ($root in @($top, $second, $top)) {
+        try { $null = Get-DependencyInstallOrder @() @($root) -States $states -UserPackages $users }
+        catch { if ($_.Exception.Message -notlike '*Missing dependency*Test.Base*') { throw } }
+    }
+    Assert ($script:UserQueries -eq 1 -and $states.Count -eq 2) 'Preflight must share raw installed queries and resolve each package once.'
     $failed = $false
     try { $null = Get-DependencyInstallOrder @($top) @($app) } catch { $failed = $_.Exception.Message -like '*Missing dependency*Test.Base*' }
     Assert $failed 'Missing dependency must fail before installation.'

@@ -10,7 +10,7 @@ At the start of an online download, the script compares the PC's clock with the 
 
 ## Choosing and downloading packages
 
-Online, the script looks up each app in Microsoft's Store catalog and asks the Store delivery service for its packages. It ranks app packages by the service's package rank, then by version and architecture. It downloads the chosen apps first and reads the dependencies in their manifests. It then downloads only those frameworks, at the newest offered version for each architecture. Local folders follow the same rule, and the script skips frameworks that no app declares. Apps you install later from Microsoft Store bring their own dependencies.
+Online, the script looks up each app in Microsoft's Store catalog and asks the Store delivery service for its packages. It ranks apps by the service's package rank, then by version and architecture. It reads the chosen apps' manifests and follows their framework dependencies. For each dependency it tries the newest matching framework first, then older compatible versions that meet the minimum requirement. A custom download folder retains verified files for other Windows targets. Only the selected files go into the manifest.
 
 Microsoft's service offers the same packages to every Windows build, so the script reads the minimum Windows version that each app declares. When the newest version of an app does not support the machine, the script tries the next version on offer.
 
@@ -20,7 +20,7 @@ The online download uses an undocumented Microsoft service, and a change to that
 
 ## Local packages
 
-For local packages, the script reads identities and dependencies from the package manifests. It drops packages with an unsupported architecture or Windows version before it picks the apps. A missing Microsoft Store dependency or a framework dependency cycle stops the run before the script installs anything. If a companion app lacks a dependency, the script skips that app and reports a partial failure. The script installs only the Store set and ignores other packages in the folder.
+For local packages, the script reads identities and dependencies from package manifests. It drops packages with an unsupported architecture or Windows version before choosing apps. A missing dependency or cycle in the Microsoft Store dependency chain stops the run before deployment. If the problem affects only a companion app, the script skips that app and reports a partial failure. It unblocks only the files selected for deployment.
 
 `-Source Auto`, which `Install-Store.cmd` uses, installs a folder only when it holds a Store package and the `store-packages.json` that `-DownloadOnly` writes. A Store package without that manifest is often a leftover from another guide in the folder where the scripts were saved, such as Downloads: an older Store without its frameworks or companion apps. Auto then downloads the packages instead and says that `-Source Local` installs the folder.
 
@@ -34,7 +34,7 @@ When it runs as SYSTEM, for example through Intune, SCCM or MDT, the script only
 
 ## Verifying
 
-After installing, the script asks Windows for the result. It checks that Windows registered each app for the current user with status `Ok`. Windows can leave out a package it is still servicing, for example while it adds a language pack, so the script waits up to 20 seconds for a missing app before it counts a failure. When App Installer is registered, the script runs `winget --version` through the user's App Execution Alias. Without its license, Windows refuses to start winget even though the package is registered. When provisioning, it also checks that each app and each of its dependencies is provisioned at the required version for new users. Anything the script cannot confirm counts as a partial failure, and the summary lists each failure by name. A missing winget license is counted once, not again when winget then fails to start.
+After deployment, the script checks each current-user registration for the expected identity, status `Ok` and the required payload version or newer. Windows can temporarily omit a package while adding a language pack, so verification waits up to 20 seconds for each registration. For App Installer, the script runs `winget --version` through the user's App Execution Alias. It counts a missing license only once. Provisioning checks use the bundle version and verify each dependency for new users. A missing Store registration, or missing Store provisioning under SYSTEM, returns exit code 6. A working Store with a failed companion or incomplete new-user provisioning for an interactive install returns exit code 5.
 
 Whether a deployment error is harmless depends on its code: `0x80073D06` (a higher version is installed) and `0x80073CFB` (the same package is installed). The script takes the code from the `HRESULT: 0x...` part of the error, which is the same in every Windows language. The exception's own HResult is often a mapped value, so the script uses it only when the text has no code. It then asks Windows for the version that is installed.
 
@@ -42,6 +42,6 @@ Whether a deployment error is harmless depends on its code: `0x80073D06` (a high
 
 Each run downloads into its own temporary folder. The script deletes that folder when the run ends, including after Ctrl+C, and first checks that the folder belongs to the run. `-KeepDownloads`, `-DownloadOnly` and a custom `-DownloadDir` keep the packages.
 
-When the script restarts itself in Windows PowerShell or as administrator, the new process runs a copy of the same script with the same options.
+Start the installer with administrator rights. A switch to native Windows PowerShell retains the caller's privileges, script revision and options.
 
 See [installer reliability and validation](installer-reliability.md) for the offline manifest, the regression tests and the tests still needed before a release.
