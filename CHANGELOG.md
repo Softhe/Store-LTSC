@@ -8,15 +8,22 @@ irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.0.0/install.ps1 | iex
 
 ## [Unreleased]
 
+### Changed
+
+- Installation now requires an administrator window. Right-click `Install-Store.cmd` and choose **Run as administrator**. A standard-user launch exits with code 1 without prompting for elevation. Download-only and limited diagnostics remain available without administrator rights.
+- The installer reports license reuse, logs deployment durations and displays a reminder when an interactive deployment takes more than a minute.
+
 ### Fixed
 
-- Double-clicking `Install-Store.cmd`, or starting it with **Run as administrator**, now keeps its window open until you press Enter. Before, an administrator window closed as soon as the run ended, and so did the first window when you declined the UAC prompt, so the result and any error disappeared before you could read them. Started from a console, a script or a deployment tool, the launcher never waits.
-- When Windows runs the UAC relaunch without administrator rights, for example for a standard user while UAC is turned off, the run now stops with exit code 1. Before, each new window asked for administrator rights again, so windows kept opening.
+- Explorer launches keep the window open until you press Enter. Console and deployment-tool launches do not wait.
+- A missing option value can no longer consume a switch such as `-DownloadOnly`. Duplicate mode switches also stop the run with exit code 7.
 - `-Source Auto`, which `Install-Store.cmd` uses, installs a local folder only when it has the `store-packages.json` that `-DownloadOnly` creates. Before, any Microsoft Store package in the folder was enough, such as an older one left in Downloads by another guide. The run then installed that package without the script's hash and signature checks, and usually stopped with a missing-framework error or installed an incomplete set. The script now downloads the packages and says how to install the folder with `-Source Local`.
-- The window the UAC prompt opens now checks the installer copy it runs. The copy is written to the user's `%TEMP%`, where another program running as that user could change it in the moment before the administrator window starts, and the changed script would then run with administrator rights. The command line now carries the copy's SHA-256, the window runs only text that matches it, and it stops with exit code 7 otherwise.
-- The installer checks free disk space before downloading. Before, a full drive was found only when a download or install failed partway, after up to 500 MB had been downloaded. The run now stops with exit code 8 before the first download, names the drive and says how much space is needed.
-- When a standard user starts the installer and an administrator types their password at the UAC prompt, the installer runs as the administrator. With the default options that works: provisioning installs the apps for every account, and the header now names both accounts. With `-NoProvision` the apps went to the administrator's account only, while the summary reported success. That combination now stops with exit code 7 before installing and says to run without `-NoProvision`.
-- Running the installer from a mapped network drive, such as `Z:\Install-Store.cmd`, now works. Windows keeps drive mappings separately for normal and administrator windows, so the window the UAC prompt opened could not see `Z:` and stopped with a .NET error ("Cannot find drive"). The script now passes such paths on as their network path (`\\server\share\...`). A drive letter that is still missing, such as one made with `subst`, stops with exit code 7 and explains what to do.
+- Switching PowerShell engines preserves the current privileges and verifies the script snapshot before execution.
+- The installer checks disk space before downloading and again before transferring replacement files, fallback versions and frameworks. Verified cached files for other Windows targets are retained.
+- Verification checks package identity and version. Missing Store provisioning under SYSTEM returns exit code 6.
+- A missing drive returns exit code 7. Use a network share path if a mapped drive is unavailable in the administrator window.
+- Companion apps with broken dependency chains or cycles no longer block a valid Store installation. The downloader tries older compatible frameworks when necessary.
+- Invalid offline manifests return exit code 4. Only selected local packages are unblocked after dependency validation.
 - A quoted folder that ends in a backslash, such as `-WorkDir "D:\Store Pkgs\"` passed to `Install-Store.cmd`, now stops with exit code 7 and explains how to type it. Windows reads `\"` as a literal quote, so the script received the path with a quote and every option after it, and those options were lost.
 - An option value the script rejects, such as `-Source Bogus`, `-DownloadTimeoutSeconds 0` or `-TargetBuild 100000`, now ends the run with exit code 7. Before, the script printed an error, installed nothing and ended with exit code 0, so deployment tools reported success. Through `irm | iex` it left `$LASTEXITCODE` unchanged.
 - A license file is used only when its content is a signed license for the package. Before, a file named `<PackageFamilyName>.xml` or `<Name>_*.xml` was used on its name alone, so a truncated or unrelated file made provisioning fail and hid a valid license in the same folder. The script now logs such a file as ignored.

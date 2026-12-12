@@ -112,7 +112,10 @@ try {
     function Get-PackageMetadata {
         param($Path, $OsArch, $Build, $Revision)
         $declared = @{ 'sample.appx' = 'Fw.Used'; 'used.appx' = 'Fw.Nested' }[[IO.Path]::GetFileName($Path)]
-        [pscustomobject]@{ Supported = ($script:Unsupported -notcontains [IO.Path]::GetFileName($Path)); Arch = 'x64'; Dependencies = @(if ($declared) { [pscustomobject]@{ Name = $declared; Publisher = $null; MinVersion = [version]'1.0'; Arch = 'x64' } }) }
+        $leaf = [IO.Path]::GetFileName($Path)
+        $name = @{ 'used.appx' = 'Fw.Used'; 'nested.appx' = 'Fw.Nested'; 'older.appx' = 'Fw.Used' }[$leaf]
+        $version = if ($leaf -eq 'older.appx') { [version]'1.0' } else { [version]'2.0' }
+        [pscustomobject]@{ Name = $name; Version = $version; Supported = ($script:Unsupported -notcontains $leaf); Arch = 'x64'; Dependencies = @(if ($declared) { [pscustomobject]@{ Name = $declared; Publisher = $null; MinVersion = [version]'1.0'; Arch = 'x64' } }) }
     }
     $script:Unsupported = @()
     $script:FailCount = 0; $script:Failures.Clear()
@@ -132,6 +135,22 @@ try {
     $null = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 -RequireComplete)
     if ($script:FailCount -ne 1 -or $script:Failures[0] -notmatch 'Framework not offered: Fw\.Nested') { throw 'A download-only run must fail when a declared framework is not offered.' }
     Write-Host 'PASS: a declared framework the service does not offer fails a download-only run and is recorded in the manifest.'
+    $script:Unsupported = @('used.appx'); $script:FailCount = 0; $script:Failures.Clear()
+    $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 -RequireComplete)
+    $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($script:FailCount -ne 1 -or $saved.MissingDependencies -notcontains 'Fw.Used 1.0 or newer (x64)' -or $result.Count -ne 1) { throw 'Incompatible framework must leave the set incomplete.' }
+    Set-Content -LiteralPath (Join-Path $folder 'older.appx') -Value 'older'
+    function Get-Fe3PackageList {
+        New-Offer sample Store
+        New-Offer used Fw.Used -Framework
+        $older = New-Offer older Fw.Used -Framework
+        $older.Identity.Version = [version]'1.0'
+        $older
+    }
+    $cache = @{}; $script:FailCount = 0; $script:Failures.Clear()
+    $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 -RequireComplete -MetadataCache $cache)
+    if ($script:FailCount -or ($result.Name -join ',') -ne 'sample.appx,older.appx' -or $cache.Count -ne 2) { throw 'Expected compatible framework fallback and metadata for both selected packages.' }
+    Write-Host 'PASS: unsupported frameworks fall back or mark the set incomplete.'
     # The service offers the same packages to every Windows build. A best version that needs a newer Windows
     # is replaced by the next version on offer; with no usable Store version the download fails.
     foreach ($n in 'new', 'old') { Set-Content -LiteralPath (Join-Path $folder "$n.appx") -Value $n }
@@ -141,12 +160,13 @@ try {
         $newer; (New-Offer old Store)
     }
     $script:Unsupported = @('new.appx'); $script:FailCount = 0; $script:Failures.Clear()
+    $beforeHash = (Get-FileHash -LiteralPath (Join-Path $folder 'new.appx')).Hash
     $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19044)
     if (($result | ForEach-Object Name) -join ',' -ne 'old.appx' -or $script:FailCount -ne 0) { throw "Expected the older supported Store version, got $(($result | ForEach-Object Name) -join ',')" }
-    if (Test-Path -LiteralPath (Join-Path $folder 'new.appx')) { throw 'An unsupported download must not stay in the package folder' }
-    Set-Content -LiteralPath (Join-Path $folder 'new.appx') -Value 'new'
+    if ((Get-FileHash -LiteralPath (Join-Path $folder 'new.appx')).Hash -ne $beforeHash) { throw 'Fallback damaged a cached package.' }
     $script:Unsupported = @('new.appx', 'old.appx')
     Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 17763 } 'no Microsoft Store version'
+    if ((Get-FileHash -LiteralPath (Join-Path $folder 'new.appx')).Hash -ne $beforeHash) { throw 'Failed fallback damaged a cached package.' }
     Write-Host 'PASS: an app version this Windows build cannot run falls back to an older offered version.'
 
     # Disk space is checked once, before the first download. An install also needs room on the system drive.
@@ -183,6 +203,9 @@ try {
         $script:Unsupported = @()
         $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19044 -RequireComplete)
         if (($result | ForEach-Object Name) -join ',' -ne 'new.appx') { throw "A reused download must not need free space, got $(($result | ForEach-Object Name) -join ',')" }
+        function Test-PackageFile { param($Path, $Package) 'bad hash' }
+        Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19044 -RequireComplete } 'Not enough free space'
+        Assert-Throws { Save-OnlinePackage -Destination $folder -Package (New-Offer fresh Fw.New -Framework) -DeviceAttributes test } 'Not enough free space'
     }
     finally { $env:SystemDrive = $systemDrive }
     Write-Host 'PASS: missing disk space stops the run before the first download, counting downloads and installed apps per drive.'} finally { Remove-Item -LiteralPath $folder -Recurse -Force }

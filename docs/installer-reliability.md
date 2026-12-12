@@ -2,9 +2,15 @@
 
 ## Installation and downloads
 
-Use the named options in `install.ps1`. The script supports Windows PowerShell 5.1 and relaunches in Windows PowerShell when Appx deployment requires it. Relaunch runs a snapshot of the executing script, with the same parameters, rather than downloading another revision from GitHub. The snapshot is written to the user's `%TEMP%`, where any program running as that user could change it before the UAC window starts. The relaunch command line therefore carries the snapshot's SHA-256. The child reads the file once, checks that text, and runs the checked text from memory. A changed snapshot stops the run with exit code 7 and never runs with administrator rights.
+Start installation from an administrator window or use **Run as administrator** on the CMD launcher. The installer does not request elevation. A standard-user installation stops with exit code 1 before reading archives, downloading packages or modifying services. Download-only and limited diagnostics remain available without elevation.
 
-Before the first download, the script estimates the space from the app versions it will normally use. The download folder's drive needs room for the apps still to download; a copy of the right size already in the folder is reused and needs none. For an install, the system drive, where Windows unpacks the apps, needs room for all of them. When both are the same drive, the two amounts add up. Each drive also needs 200 MB more, which covers the small frameworks. A drive that is too small stops the run with exit code 8 before anything is downloaded. The message suggests `-DownloadDir` only when the downloads are part of what does not fit. A network folder is not checked.
+PowerShell 7 and 32-bit hosts on 64-bit Windows still hand off to native Windows PowerShell under the same account and privileges. The child verifies the snapshot's SHA-256 and runs the checked text. A changed snapshot stops the run with exit code 7.
+
+December 2026 VM testing found intermittent Defender blocks during automatic elevation on Windows 10 LTSC 2021. That automatic elevation path has been removed. Keep protection enabled and review any new detection in Protection history.
+
+Deployment logs include elapsed time for each Windows command, including failed calls. During interactive deployment, a step lasting 60 seconds displays a reminder once. The installer lets Windows finish the operation without imposing a timeout or initiating another deployment.
+
+Before downloading, the script estimates space for the first-choice apps on the destination drive and, for installation, the system drive. It combines estimates on the same drive and adds a 200 MB margin. A same-size cached file initially counts as reusable. If verification fails, the script checks space for a full replacement alongside the original. It also checks each new framework and fallback download before transfer. Insufficient space returns exit code 8. Network folders are excluded from these estimates.
 
 The online command runs parameter binding and implementation variables in child scopes. It reports its result through `$LASTEXITCODE` without deleting existing variables from the calling session.
 
@@ -18,7 +24,7 @@ Downloads use one unique temporary file per package. A retry resumes that file w
 
 ## Windows versions
 
-The Store service offers the same packages to every Windows build; it does not filter by the build the script reports. On 2026-11-17 it offered identical lists for builds 17763, 19044, and 26100. The script therefore reads the `TargetDeviceFamily` minimum version from each downloaded app. If the best-ranked version does not support the machine, the script removes it and tries the next version on offer. With no usable Microsoft Store version, the run ends with code 8.
+The installer checks each candidate's TargetDeviceFamily against the target Windows version. If an app requires a newer build, the installer tries the next candidate and leaves verified files in custom download folders. If no compatible Store version is available, the download fails with exit code 8.
 
 On that date, the current packages declared these minimum builds: Microsoft Store 18362, Store Purchase App 18362, Xbox Identity Provider 16299, and App Installer 17763. All support LTSC 2021 (build 19044). LTSC 2019 (build 17763) is below the current Store's minimum. The service still offers Store 12107, which declares 16299.
 
@@ -54,15 +60,15 @@ Legacy folders without a JSON manifest remain supported. They do not receive the
 
 Local selection skips packages with an unsupported architecture or Windows version before choosing the newest usable app. Equal versions prefer the native architecture. Bundles use their highest-ranked compatible architecture payload for dependency and Windows-version checks.
 
-Frameworks install in dependency order. Before deployment, the script checks required names, publishers, versions, and architectures against the supplied frameworks and applicable installed or provisioned packages. Missing Microsoft Store dependencies and framework cycles stop the run before installation. A companion app with missing dependencies is skipped, and the run reports a partial failure, so it cannot block the Store. Packages that are not part of the Store set are ignored. Keep the complete framework set in an offline folder.
+Frameworks install in dependency order. Preflight checks each app's full dependency chain against supplied and installed packages. A missing dependency or cycle in the Store chain stops deployment. A broken companion chain skips that companion and returns a partial failure. Only selected local files are unblocked, after dependency validation. The installer checks the final registration and provisioning versions independently. Under SYSTEM, missing or outdated Store provisioning returns exit code 6.
 
-Relative `-WorkDir`, `-LogDir`, and `-DownloadDir` paths resolve against the current PowerShell location before any relaunch. `-Source Local` without `-WorkDir` uses the current PowerShell location. The elevated or 64-bit child receives the resolved paths. Windows keeps drive mappings per sign-in token, so a path on a mapped network drive reaches the elevated child as its `\\server\share` path. A drive letter the process doesn't have, such as a `subst` drive made in a normal window, stops the run with exit code 7 and a message instead of a .NET error.
+Relative paths resolve against the current PowerShell location before changing engines. `-Source Local` without `-WorkDir` uses that location. A drive mapped in a standard session may be unavailable to the administrator. Use a UNC path or a local folder accessible from the administrator session. Unavailable drives return exit code 7.
 
 ## Framework selection
 
 The Store service offers frameworks for every version of each app. The same LTSC 2024 run downloaded and installed 22 frameworks, including `Microsoft.UI.Xaml.2.4` and `Microsoft.NET.Native` 1.3 and 1.7, without checking whether the selected apps used them.
 
-Online mode now downloads the selected apps first and reads the dependencies in their manifests. For bundles, it reads the payload for the best architecture on this machine. It then downloads only the offered frameworks that match a declared name, publisher, architecture, and minimum version, and repeats for those frameworks' own dependencies. Before installation, local and offline folders follow the same rule: frameworks that no app declares are skipped and logged. Download-only manifests list only the files that were downloaded.
+Online mode reads dependencies from the selected apps and their frameworks. It tries matching framework versions in descending order, checking target compatibility and identity before accepting each file. A download-only run reports an incomplete set if no compatible framework meets the minimum version. Existing verified files remain in a custom download folder even if another version is selected. The manifest lists only selected files. Invalid offline manifests return exit code 4 before deployment.
 
 ## Newer frameworks and post-install verification
 

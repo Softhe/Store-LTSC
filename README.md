@@ -18,7 +18,7 @@ LTSC and IoT Enterprise editions of Windows ship without Microsoft Store. Store-
 
 ## Install
 
-Open PowerShell and run:
+Open **Windows PowerShell** using **Run as administrator**, then run
 
 ```powershell
 irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1 | iex
@@ -33,7 +33,7 @@ irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1 | iex
 When it finishes, open **Microsoft Store** from the Start menu. If the Store doesn't start, restart Windows and try again.
 
 > [!NOTE]
-> If PowerShell isn't running as administrator, Windows shows a UAC prompt and the install continues in a new window.
+> Installation requires an administrator window. A normal launch stops with exit code 1 and instructions. Download-only and limited diagnostics work without administrator rights.
 
 > [!TIP]
 > Did a debloat tool turn off Windows Update or the Store services? The installer checks for that first and tells you. Add `-FixServices` to turn them back on:
@@ -42,7 +42,7 @@ When it finishes, open **Microsoft Store** from the Start menu. If the Store doe
 > & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1))) -FixServices
 > ```
 
-To read the script before you run it, download [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) into the same folder. Read `install.ps1`, then double-click `Install-Store.cmd`.
+To inspect a saved copy, download [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) into the same folder. After reviewing the files, right-click `Install-Store.cmd` and choose **Run as administrator**.
 
 ### What you get
 
@@ -82,9 +82,9 @@ Each release lists the SHA-256 of `install.ps1` and `Install-Store.cmd`, and [CH
 
 | Edition | Version | Build | Verified |
 | --- | --- | --- | --- |
-| Windows 11 IoT Enterprise LTSC 2024 | 24H2 | 26100.1742 | 2026-11-24, fresh install in a VM |
+| Windows 11 IoT Enterprise LTSC 2024 | 24H2 | 26100.1742 | 2026-12-12, fresh x64 VM install and Store catalog verified |
 | Windows 11 IoT Enterprise LTSC 2024 | 25H2 | 26200.9168 | 2026-10-17 |
-| Windows 10 IoT Enterprise LTSC 2021 | 21H2 | 19044.1288 | 2026-11-17 |
+| Windows 10 IoT Enterprise LTSC 2021 | 21H2 | 19044.1288 | 2026-12-12, fresh x64 VM install and Store catalog verified |
 
 | LTSC 2024 | LTSC 2021 |
 | --- | --- |
@@ -137,7 +137,7 @@ To pass options to the online command, use this form:
 | Option | Effect |
 | --- | --- |
 | `-SkipWinget` | Leaves out App Installer and winget. |
-| `-NoProvision` | Installs for the current user only and does not provision packages for new users. It still needs administrator rights, and the account itself must be an administrator: if another account approves the UAC prompt, the script stops with exit code 7, because the apps would go to that account. |
+| `-NoProvision` | Installs only for the account running the elevated process. Use this only when that administrator is the intended user. |
 | `-FixServices` | Sets disabled services the Store needs back to Manual before installing. Windows then starts them when they are needed. |
 | `-CollectLogs` | Installs nothing and saves a diagnostics zip for a bug report. See [Reporting a problem](#reporting-a-problem). |
 | `-DownloadOnly` | Downloads the packages without installing them. |
@@ -152,7 +152,7 @@ To pass options to the online command, use this form:
 | `-LogDir D:\StoreLogs` | Writes logs to this folder. |
 | `-Help` | Lists the options. |
 
-When you run a saved copy, `-WorkDir` defaults to the script's folder. `Install-Store.cmd` adds `-Source Auto` unless you pass `-Source` yourself, and passes on every other option. If you start it without administrator rights, the installer shows a UAC prompt and continues in a new window. That window stays open until you press Enter. When you double-click `Install-Store.cmd` or choose **Run as administrator**, its window also stays open until you press Enter, so you can read the result. Started from a console, a script or a deployment tool, it never waits.
+When you run a saved copy, `-WorkDir` defaults to the script's folder. `Install-Store.cmd` adds `-Source Auto` unless you pass `-Source` yourself. Choose **Run as administrator** in Explorer to install. A normal double-click displays instructions. Both Explorer launches wait for Enter so you can read the result. Console and deployment-tool launches do not wait.
 
 ## Offline installation
 
@@ -168,7 +168,7 @@ The script picks packages for the architecture and Windows build of the machine 
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1))) -DownloadOnly -TargetBuild 19044 -TargetArch arm64 -DownloadDir D:\StorePkgs
 ```
 
-Put [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) in `D:\StorePkgs` next to the packages. Keep the `store-packages.json` manifest that the download creates. Copy the folder to the target machine and double-click `Install-Store.cmd`.
+Put [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) in `D:\StorePkgs` next to the packages. Keep the `store-packages.json` manifest that the download creates. Copy the folder to the target machine, right-click `Install-Store.cmd` and choose **Run as administrator**.
 
 With the manifest present, the script checks the target architecture, the requested apps, and each file's size, SHA-256 hash and Microsoft signature before it installs anything. Folders without a manifest still work with `-Source Local -WorkDir <folder>`. The script then skips its own hash and signature checks, and Windows performs its usual package validation. `Install-Store.cmd` uses `-Source Auto`, which installs a folder only when it has the manifest. A Store package on its own is often a leftover from another guide, so in that case the script downloads the packages and tells you how to install the folder instead.
 
@@ -182,6 +182,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\StorePkgs\install.ps1
 <summary><b>License files</b></summary>
 
 If you have license XML files, put them next to the packages and name each one `<PackageFamilyName>.xml`, for example `Microsoft.WindowsStore_8wekyb3d8bbwe.xml`. The script also recognises a license by its content, such as the `*_License1.xml` file from a winget release. The script provisions packages that have no matching license file with `-SkipLicense`.
+
+The console and log indicate when the installer reuses an existing App Installer license or copies one from another local folder. Windows validates the license during provisioning.
 
 winget needs its license. Without it, winget fails with `No applicable app licenses found`. Microsoft's Store delivery service does not provide that license, so online runs download it from the latest [winget-cli release](https://github.com/microsoft/winget-cli/releases/latest). Download-only runs save it in the download folder as `Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.xml`. Windows checks the license signature when it provisions App Installer.
 
@@ -210,6 +212,8 @@ If Microsoft Store does not open, restart Windows and check the log. Event Viewe
 
 The first step of each install checks these settings. Problems that do not stop the install are listed again under the summary.
 
+- **Windows Security alert.** Check Windows Security > Virus & threat protection > Protection history. If a threat is listed, leave protection enabled and have the detection reviewed before continuing.
+- **Slow provisioning.** Windows can spend several minutes adding an app for new users. Leave the installer open while the elapsed time advances. The log records how long each deployment command took.
 - **Disabled services.** The Store needs Windows Update, Microsoft Store Install Service, Client License Service, Windows License Manager, Delivery Optimization and Web Account Manager to download, license and sign in. Without them the install succeeds, but the Store cannot download apps and often shows error `0x80070422`. App installation itself needs AppX Deployment Service and State Repository Service. If either is disabled, the script stops with exit code 9 before it changes anything. Run the installer again with `-FixServices` to set the disabled services to Manual.
 - **Group Policies.** `RemoveWindowsStore` and `DisableStoreApps` under `SOFTWARE\Policies\Microsoft\WindowsStore` turn the Store off, and `DoNotConnectToWindowsUpdateInternetLocations` blocks its downloads. With `RemoveWindowsStore` set, the installed Store opens to "Microsoft Store is blocked". The script shows the registry path of each policy it finds but does not change policies.
 - **The clock.** If the Windows clock is 5 or more minutes off, the summary says so. The download works anyway, but a wrong clock can break Store sign-in and app licenses. Turn on *Set time automatically*, or run `w32tm /resync` as administrator.
@@ -235,7 +239,7 @@ It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windo
 | Code | Meaning |
 | --- | --- |
 | 0 | The run succeeded. |
-| 1 | The script lacks administrator rights. You declined the UAC prompt, Windows could not show one, or Windows ran the installer without administrator rights after the prompt, for example for a standard user while UAC is turned off. |
+| 1 | Installation requires administrator rights. Start Windows PowerShell or the CMD launcher with **Run as administrator**. |
 | 2 | The Windows build is below 19041. |
 | 3 | PowerShell is not in FullLanguage mode. |
 | 4 | A required package or dependency is missing, incompatible or invalid. |

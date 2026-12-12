@@ -14,23 +14,46 @@ $body = @($command.CommandElements | Where-Object { $_ -is [Management.Automatio
 $mainTry = @($body.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] })[-1]
 $mocks = @'
 function Test-IsElevated { if ($null -ne $global:ReviewElevated) { $global:ReviewElevated } else { $true } }
-function Test-CanPromptForElevation { $true }
-function Invoke-Relaunch { param([switch]$Elevate) $global:ReviewRelaunches++; 0 }
-function Save-OnlinePackages { $global:ReviewDownloads++; throw 'offline (test)' }
+function Invoke-Relaunch { $global:ReviewRelaunches++; throw 'Unexpected engine switch' }
+function Save-Diagnostics { $global:ReviewDiagnostics++; return 0 }
+function Save-OnlinePackages {
+    param($MetadataCache)
+    $global:ReviewDownloads++
+    if (-not $global:ReviewOnlineFixture) { throw 'offline (test)' }
+    $file = Get-Item -LiteralPath $global:ReviewOnlineFixture
+    $identity = Get-PackageMetadata $file.FullName x64 26100
+    $MetadataCache[$file.FullName] = @{ Length = $file.Length; Modified = $file.LastWriteTimeUtc; Identity = $identity }
+    if ($global:ReviewStaleCache) { $MetadataCache[$file.FullName].Length++ }
+    $file
+}
 # The test packages are unsigned: accept the folder's packages as if store-packages.json had verified them.
-function Test-OfflineManifest { param($Directory, $OsArch, $Build, $Families) Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File }
-function Test-IsSystemAccount { $false }
+function Test-OfflineManifest {
+    param($Directory, $OsArch, $Build, $Families)
+    if ($global:ReviewManifestError) { throw $global:ReviewManifestError }
+    Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File
+}
+function Test-IsSystemAccount { $global:ReviewSystem }
 function Get-OsArch { 'x64' }
 function Get-ItemProperty { param($Path) [pscustomobject]@{ CurrentBuildNumber = '26100'; UBR = 0 } }
-function Unblock-File { [CmdletBinding()]param([Parameter(ValueFromPipeline)]$InputObject) process {} }
+function Unblock-File { [CmdletBinding()]param([Parameter(ValueFromPipeline)]$InputObject) process { $global:ReviewUnblocked += $InputObject.Name } }
 function Install-OnePackage {
     param($Package, [switch]$IsFramework)
     $global:ReviewInstallCalls++
-    if ($global:ReviewUnregistered -notcontains $Package.Identity.Name) { $global:ReviewRegistered += $Package.Identity.Name }
+    if ($global:ReviewUnregistered -notcontains $Package.Identity.Name) { $global:ReviewRegistered += $Package.Identity }
     $true
 }
-function Get-AppxPackage { param($Name, [switch]$AllUsers, $ErrorAction) if ($global:ReviewRegistered -contains $Name) { [pscustomobject]@{ Name = $Name; Version = '1.0.0.0'; Status = 'Ok' } } }
-function Get-AppxProvisionedPackage { param([switch]$Online, $ErrorAction) }
+function Get-AppxPackage {
+    param($Name, [switch]$AllUsers, $ErrorAction)
+    foreach ($id in $global:ReviewRegistered) {
+        if ($id.Name -eq $Name) { [pscustomobject]@{ Name = $Name; Version = $id.Version; Publisher = $id.Publisher; Status = 'Ok' } }
+    }
+}
+function Get-AppxProvisionedPackage {
+    param([switch]$Online, $ErrorAction)
+    foreach ($id in $global:ReviewRegistered) {
+        [pscustomobject]@{ PackageName = "$($id.Name)_$($id.Version)_x64__8wekyb3d8bbwe" }
+    }
+}
 function Get-ServiceStartValue { param($Name) 3 }
 function Test-ServiceCanStart { param($Name) $true }
 function Get-PolicyValue { param($Hive, $Key, $Name) }
@@ -41,6 +64,7 @@ $bodyText = $body.Extent.Text
 $offset = $mainTry.Extent.StartOffset - $body.Extent.StartOffset
 $bodyText = $bodyText.Insert($offset, $mocks + "`n")
 $bodyText = $bodyText.Substring(1, $bodyText.Length - 2)
+$bodyText = $bodyText.Replace('$zip = [IO.Compression.ZipFile]::OpenRead($Path)', '$global:ReviewReads++; $zip = [IO.Compression.ZipFile]::OpenRead($Path)')
 $moduleScript = [scriptblock]::Create($bodyText)
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -55,16 +79,27 @@ function New-TestPackage($Name, $Arch = 'x64', $Version = '1.0.0.0', $Dependenci
     } finally { $archive.Dispose() }
     $path
 }
-function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [hashtable] $Bound = @{}) {
+
+function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadOnly, [switch]$CollectLogs) {
+    $global:ReviewReads = 0
+    $global:ReviewUnblocked = @()
     $global:ReviewInstallCalls = 0
     $global:ReviewRegistered = @()
     $global:ReviewRelaunches = 0
     $global:ReviewDownloads = 0
-    $invocation = @{ Params = @{ WorkDir=$WorkDir; LogDir=(Join-Path $testRoot 'Logs'); Source=$Source; DownloadDir=''; DownloadTimeoutSeconds=1; DownloadOnly=$false; KeepDownloads=$false; NoProvision=$true; SkipWinget=$false }; Bound=$Bound; ScriptPath=$null; ScriptText='' }
+    $invocation = @{ Params = @{ WorkDir=$WorkDir; LogDir=(Join-Path $testRoot 'Logs'); Source=$Source; DownloadDir=''; DownloadTimeoutSeconds=1; KeepDownloads=$false; NoProvision=$true; SkipWinget=$false }; Bound=@{}; ScriptPath=$null; ScriptText='' }
+    $invocation.Params.DownloadOnly = [bool]$DownloadOnly
+    $invocation.Params.CollectLogs = [bool]$CollectLogs
+    if ($global:ReviewSystem) { $invocation.Params.NoProvision = $false }
     $result = @(New-Module -Name StoreFlowTest -ArgumentList $invocation -ReturnResult -ScriptBlock $moduleScript)
     return $result[-1]
 }
+$global:ReviewSystem = $false
+$global:ReviewOnlineFixture = ''
+$global:ReviewStaleCache = $false
+$global:ReviewManifestError = ''
 $global:ReviewUnregistered = @()
+$global:ReviewDiagnostics = 0
 $global:ReviewElevated = $null   # $null: elevated, as in the other tests (the installer runs under StrictMode)
 try {
     $null = New-TestPackage Microsoft.WindowsStore
@@ -88,13 +123,32 @@ try {
     $global:ReviewUnregistered = @('Microsoft.DesktopAppInstaller')
     try { $code = Invoke-Flow } finally { $global:ReviewUnregistered = @() }
     if ($code -ne 5) { throw "Companion missing after a reported install must be a partial failure, got $code" }
+    $global:ReviewSystem = $true
+    try {
+        $global:ReviewUnregistered = @('Microsoft.WindowsStore')
+        if ((Invoke-Flow) -ne 6) { throw 'SYSTEM must fail when only the Store is missing from provisioning.' }
+        $global:ReviewUnregistered = @('Microsoft.StorePurchaseApp')
+        if ((Invoke-Flow) -ne 5) { throw 'SYSTEM must report a partial failure for a missing companion.' }
+        $global:ReviewUnregistered = @()
+        if ((Invoke-Flow) -ne 0) { throw 'SYSTEM must accept a complete provisioned set.' }
+    } finally { $global:ReviewSystem = $false; $global:ReviewUnregistered = @() }
     $null = New-TestPackage Microsoft.XboxIdentityProvider x64 2.0.0.0 '<PackageDependency Name="Missing.Framework" Publisher="CN=Microsoft Corporation" MinVersion="1.0.0.0"/>'
     $code = Invoke-Flow
     if ($code -ne 5 -or $global:ReviewInstallCalls -ne 3) { throw "Optional app with a missing dependency must be skipped without blocking the Store, got $code / $global:ReviewInstallCalls" }
+    $nested = New-TestPackage Missing.Framework x64 1.0.0.0 '<PackageDependency Name="Missing.Child" MinVersion="1.0.0.0"/>' 'CN=Microsoft Corporation' -Framework
+    try {
+        $code = Invoke-Flow
+        if ($code -ne 5 -or $global:ReviewInstallCalls -ne 3 -or $global:ReviewUnblocked.Count -ne 3) { throw 'Broken companion chain must be isolated.' }
+    } finally { Remove-Item -LiteralPath $nested }
+    $cycle = New-TestPackage Missing.Framework x64 1.0.0.0 '<PackageDependency Name="Missing.Framework" MinVersion="1.0.0.0"/>' 'CN=Microsoft Corporation' -Framework
+    try {
+        if ((Invoke-Flow) -ne 5 -or $global:ReviewInstallCalls -ne 3) { throw 'A companion-only cycle must not block the Store.' }
+    } finally { Remove-Item -LiteralPath $cycle }
     $null = New-TestPackage Microsoft.WindowsStore x64 2.0.0.0 '<PackageDependency Name="Missing.Framework" Publisher="CN=Microsoft Corporation" MinVersion="1.0.0.0"/>'
     $code = Invoke-Flow
     if ($code -ne 4 -or $global:ReviewInstallCalls -ne 0) { throw "Missing dependency should reject before any install, got $code / $global:ReviewInstallCalls" }
     # Only frameworks an app declares are installed: four apps plus the one declared framework.
+    if ($global:ReviewUnblocked.Count) { throw 'Failed selection must not unblock files.' }
     $null = New-TestPackage Missing.Framework x64 1.0.0.0 '' 'CN=Microsoft Corporation' -Framework
     $null = New-TestPackage Unused.Framework x64 1.0.0.0 '' 'CN=Microsoft Corporation' -Framework
     $code = Invoke-Flow
@@ -103,39 +157,53 @@ try {
     $null = New-TestPackage Contoso.Unrelated
     $code = Invoke-Flow
     if ($code -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Unrelated package must be ignored, got $code / $global:ReviewInstallCalls" }
+    if ($global:ReviewUnblocked.Count -ne 5 -or ($global:ReviewUnblocked -match 'Unused|Contoso|arm64')) { throw 'Only selected packages may be unblocked.' }
     Write-Host 'PASS: actual installer orchestration resolves relative folders, reports partial sets, selects usable apps, skips optional apps with missing dependencies, rejects missing Store dependencies before installation, skips undeclared frameworks, and ignores unrelated packages.'
 
     # -Source Auto uses a folder only when a download made it: a Store package without store-packages.json is often a
     # leftover from another guide (in Downloads, say), so the run downloads instead and says how to use the folder.
     $code = Invoke-Flow -Source Auto
+    if ($global:ReviewReads) { throw 'Auto without a manifest must not read archives.' }
     if ($code -ne 8 -or $global:ReviewDownloads -ne 1 -or $global:ReviewInstallCalls -ne 0) { throw "Auto without store-packages.json must download instead of installing the folder, got $code / $global:ReviewDownloads download(s) / $global:ReviewInstallCalls install(s)" }
     $latestLog = Get-ChildItem -LiteralPath (Join-Path $testRoot 'Logs') -Filter '*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
     if ((Get-Content -LiteralPath $latestLog.FullName -Raw) -notmatch 'no store-packages\.json.*-Source Local') { throw 'Auto must say why it ignored the local Store package and how to use it.' }
     $null = New-Item -ItemType File -Path (Join-Path $testRoot 'store-packages.json')
+    foreach ($reason in 'bad JSON', 'missing file', 'hash mismatch') {
+        $global:ReviewManifestError = $reason
+        $code = Invoke-Flow
+        if ($code -ne 4 -or $global:ReviewInstallCalls -or $global:ReviewUnblocked.Count) { throw "Invalid manifest must stop with 4 for $reason" }
+    }
+    $global:ReviewManifestError = ''
     try { $code = Invoke-Flow -Source Auto } finally { Remove-Item -LiteralPath (Join-Path $testRoot 'store-packages.json') }
     if ($code -ne 0 -or $global:ReviewDownloads -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Auto with store-packages.json must install the folder, got $code / $global:ReviewDownloads download(s) / $global:ReviewInstallCalls install(s)" }
+    if ($global:ReviewReads -ne @(Get-ChildItem -LiteralPath $testRoot -Filter '*.appx').Count) { throw 'Auto must read each archive once.' }
+    $global:ReviewOnlineFixture = (Get-ChildItem -LiteralPath $testRoot -Filter 'Microsoft.WindowsStore_1*.appx' | Select-Object -First 1).FullName
+    $code = Invoke-Flow -Source Online
+    if ($code -ne 0 -or $global:ReviewReads -ne 1 -or $global:ReviewInstallCalls -ne 1) { throw 'Online metadata should be reused.' }
+    $global:ReviewStaleCache = $true
+    $code = Invoke-Flow -Source Online
+    if ($code -ne 4 -or $global:ReviewInstallCalls) { throw 'Metadata must not survive package changes.' }
+    $global:ReviewOnlineFixture = ''
     Write-Host 'PASS: -Source Auto installs a downloaded folder (store-packages.json) and downloads instead of using stray Store packages.'
 
-    # Without administrator rights the installer asks once (UAC). The copy that request starts must not ask again:
-    # when Windows runs it without administrator rights (UAC turned off, a standard user) it would open window after window.
     $global:ReviewElevated = $false
     try {
-        $code = Invoke-Flow
-        if ($code -ne 0 -or $global:ReviewRelaunches -ne 1 -or $global:ReviewInstallCalls -ne 0) { throw "A run without administrator rights must ask for them once, got $code / $global:ReviewRelaunches relaunch(es)" }
-        $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; PauseAtEnd = $true }
-        if ($code -ne 1 -or $global:ReviewRelaunches -ne 0 -or $global:ReviewInstallCalls -ne 0) { throw "A UAC relaunch still without administrator rights must stop with exit 1, got $code / $global:ReviewRelaunches relaunch(es)" }
+        foreach ($mode in 'Local', 'Auto', 'Online') {
+            $code = Invoke-Flow -Source $mode
+            if ($code -ne 1 -or $global:ReviewRelaunches -or $global:ReviewInstallCalls -or $global:ReviewDownloads -or $global:ReviewReads) {
+                throw "A standard-user $mode install must stop before relaunch, download or deployment."
+            }
+        }
+        # The mocked downloader always fails offline. Reaching it proves no elevation was required.
+        if ((Invoke-Flow -Source Online -DownloadOnly) -ne 8 -or $global:ReviewDownloads -ne 1) { throw 'Download-only must work without elevation.' }
+        if ((Invoke-Flow -CollectLogs) -ne 0 -or $global:ReviewDiagnostics -ne 1) { throw 'Limited diagnostics must work without elevation.' }
     } finally { $global:ReviewElevated = $null }
-    Write-Host 'PASS: a UAC relaunch that still lacks administrator rights stops with exit 1 instead of asking again.'
-
-    # A standard user started it and an administrator approved UAC: the window runs as the administrator, so
-    # -NoProvision (Invoke-Flow's default) would install for the wrong account. The same account must run as usual.
-    $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; LaunchedBy = 'OTHER-PC\standarduser' }
-    if ($code -ne 7 -or $global:ReviewInstallCalls -ne 0) { throw "-NoProvision for another account must stop with exit 7 before installing, got $code / $global:ReviewInstallCalls install(s)" }
-    $code = Invoke-Flow -Bound @{ ElevatedRelaunch = $true; LaunchedBy = "$env:USERDOMAIN\$env:USERNAME" }
-    if ($code -ne 0 -or $global:ReviewInstallCalls -eq 0) { throw "A UAC relaunch for the same account must install as usual, got $code / $global:ReviewInstallCalls install(s)" }
-    Write-Host 'PASS: -NoProvision stops when an administrator approved UAC for another account.'
+    Write-Host 'PASS: installation requires explicit elevation and download-only and diagnostics remain available.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($testRoot)
     if ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $resolved -Leaf) -like 'store-flow-test-*') { Remove-Item -LiteralPath $resolved -Recurse -Force }
+    Remove-Variable -Name ReviewSystem -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewReads, ReviewOnlineFixture, ReviewStaleCache, ReviewUnblocked, ReviewManifestError -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewDiagnostics -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads -Scope Global -ErrorAction SilentlyContinue
 }

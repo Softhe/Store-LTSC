@@ -65,7 +65,7 @@ Assert (-not ($script:Log | Where-Object { $_ -match '\r|\n' })) 'Multi-line dep
 Assert (@($script:Log | Where-Object { $_ -like 'ITEM *' }).Count -eq 1 -and ($script:Log -match '^ITEM SKIP .*version 8\.2511\.26001\.0 already installed')) 'The console must show one SKIP line naming the newer version.'
 
 # 2a. Verification counts the failure when new users would lack the dependency.
-$script:ProvisionedNames = @('Microsoft.WindowsStore_22609.1401.8.0_neutral_~_8wekyb3d8bbwe'); $script:UserPackages += [pscustomobject]@{ Name = 'Microsoft.WindowsStore'; Version = '22609.1401.8.0'; Status = 'Ok' }
+$script:ProvisionedNames = @('Microsoft.WindowsStore_22609.1401.8.0_neutral_~_8wekyb3d8bbwe'); $script:UserPackages += [pscustomobject]@{ Name = 'Microsoft.WindowsStore'; Version = '22609.1401.8.0'; Status = 'Ok'; Publisher = $publisher }
 $storeRegistered = Test-InstallResult -Applications @($store)
 Assert ($storeRegistered -and $script:FailCount -eq 1) 'A dependency missing for new users must be a partial failure.'
 
@@ -92,12 +92,31 @@ Assert ($script:FailCount -eq 1 -and -not ($script:Log | Where-Object { $_ -matc
 #     language pack was added) is waited for; one that never appears is still a failure.
 $script:ProvisionedNames = @('Microsoft.WindowsStore_22609.1401.8.0_neutral_~_8wekyb3d8bbwe', 'Microsoft.UI.Xaml.2.8_8.2511.26001.0_x64__8wekyb3d8bbwe')
 $script:UserPackages = @(); $script:Sleeps = 0
-function Start-Sleep { param($Seconds) $script:Sleeps++; if ($script:Sleeps -eq 2) { $script:UserPackages = @([pscustomobject]@{ Name = 'Microsoft.WindowsStore'; Version = '22609.1401.8.0'; Status = 'Ok' }) } }
+function Start-Sleep { param($Seconds) $script:Sleeps++; if ($script:Sleeps -eq 2) { $script:UserPackages = @([pscustomobject]@{ Name = 'Microsoft.WindowsStore'; Version = '22609.1401.8.0'; Status = 'Ok'; Publisher = $publisher }) } }
 $script:FailCount = 0; $script:Failures.Clear(); $script:RegistrationGraceSeconds = 20
 Assert ((Test-InstallResult -Applications @($store)) -and $script:FailCount -eq 0 -and $script:Sleeps -eq 2) 'A registration that appears within the grace period must pass without waiting longer.'
 $script:UserPackages = @(); $script:Sleeps = 100; $script:FailCount = 0; $script:Failures.Clear(); $script:RegistrationGraceSeconds = 3
 Assert (-not (Test-InstallResult -Applications @($store)) -and $script:FailCount -eq 1 -and $script:Sleeps -eq 103) 'A registration that never appears must fail after the grace period.'
 Remove-Item Function:\Start-Sleep; $script:RegistrationGraceSeconds = 0
+
+foreach ($provisioned in '', 'Microsoft.WindowsStore_1.0.0.0_neutral_~_8wekyb3d8bbwe') {
+    Reset-State -Provisioned @($provisioned | Where-Object { $_ })
+    $script:IsSystem = $true
+    Assert (-not (Test-InstallResult @($store))) 'SYSTEM must reject missing or outdated Store provisioning.'
+}
+Reset-State -Provisioned @('Microsoft.WindowsStore_22609.1401.8.0_neutral_~_8wekyb3d8bbwe')
+$script:IsSystem = $true
+Assert (Test-InstallResult @($store)) 'SYSTEM must accept a provisioned Store even with a separate dependency warning.'
+Reset-State
+$script:DoProvision = $false
+$userStore = [pscustomobject]@{ Name = 'Microsoft.WindowsStore'; Version = '1.0.0.0'; Status = 'Ok'; Publisher = $publisher }
+$script:UserPackages = @($userStore)
+Assert (-not (Test-InstallResult @($store))) 'Old registration must fail verification.'
+$userStore.Version = '22610.0.0.0'; $userStore.Publisher = 'CN=Other'
+Assert (-not (Test-InstallResult @($store))) 'Wrong publisher must fail verification.'
+$userStore.Publisher = $publisher
+Assert (Test-InstallResult @($store)) 'A newer registration must pass verification.'
+
 
 # 3. A provisioning error without a newer framework remains a failure.
 Reset-State -ProvisionError $deploymentError
@@ -202,6 +221,10 @@ try {
     $copied = Copy-LicenseToFolder -Path $released -Destination $packages -Family $family
     Assert ($copied -eq (Join-Path $packages "$family.xml") -and (Test-StoreLicense $copied $family)) 'A license from another folder must be copied into the package folder.'
     Assert ((Copy-LicenseToFolder -Path $released -Destination $licenseDir -Family $family) -eq $released) 'A license already in the package folder is used where it is.'
+    Assert ($script:Log -match 'ITEM OK App Installer license .*reused') 'Reusing a local license must be visible.'
+    $script:Log.Clear()
+    $null = Copy-LicenseToFolder -Path $copied -Destination $packages -Family $family
+    Assert ($script:Log -match 'ITEM OK App Installer license .*reused') 'A cached family-named license must be reported too.'
 
     # A file with the expected name is used only when it really is the license: a truncated or unrelated file must
     # not reach Add-AppxProvisionedPackage, and must not hide a valid license elsewhere in the folder.

@@ -74,7 +74,10 @@ Assert ($script:Drawn[-1] -match "^`r +`r$" -and $script:LiveLength -eq 0 -and $
 
 # 4. A deployment cmdlet runs on a second runspace while progress is drawn; its result and errors come back.
 $script:Shown.Clear(); $script:Drawn.Clear()
-Invoke-Deployment -Command 'Start-Sleep' -Parameters @{ Milliseconds = 400 } -Activity 'Microsoft Store' -Detail '1 of 4, adding for new users'
+$script:LogFile = $null
+Invoke-Deployment -Command 'Start-Sleep' -Parameters @{ Milliseconds = 400 } -Activity 'Microsoft Store' -Detail '1 of 4, adding for new users' -SlowAfterSeconds 0
+Assert (@($script:Shown -match 'still working').Count -eq 1) 'Slow deployment must produce one persistent progress message.'
+Assert ($script:Shown -match 'Start-Sleep.*Microsoft Store.*elapsed') 'The deployment duration must identify the command and package.'
 Assert (@($script:Drawn -match 'adding for new users').Count -ge 2) 'A running deployment must keep redrawing its progress line.'
 $message = ''
 try { Invoke-Deployment -Command 'Get-Item' -Parameters @{ LiteralPath = (Join-Path $folder 'gone') } -Activity 'x' } catch { $message = $_.Exception.Message }
@@ -88,6 +91,7 @@ $script:Called = $null
 function Add-TestPackage { param($Path) $script:Called = $Path }
 Invoke-Deployment -Command 'Add-TestPackage' -Parameters @{ Path = 'direct' }
 Assert ($script:Called -eq 'direct') 'Without a console window the deployment cmdlet is called directly.'
+Assert ($script:Shown -match 'Add-TestPackage.*elapsed') 'Direct deployments must record elapsed time.'
 
 # 5. Redirected output: each status line is one Write-Host call. In a redirected stream every -NoNewline piece
 #    would otherwise become a line of its own.

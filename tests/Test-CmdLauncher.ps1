@@ -25,8 +25,7 @@ try {
     Write-Host 'PASS: launcher applies -Source Auto unless -Source is given as an option.'
 
     # The launcher itself: run the real Install-Store.cmd against a stand-in install.ps1 that records what it got.
-    # Options must arrive unchanged (quotes, spaces, percent signs). -NonInteractive is passed only in an
-    # administrator window; otherwise install.ps1 must be free to ask for elevation itself.
+    # Console launches must stay non-interactive and preserve quotes, spaces and percent signs.
     $kit = Join-Path $temp 'kit 50%off'
     $null = New-Item -ItemType Directory -Path $kit
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\Install-Store.cmd') -Destination $kit
@@ -38,19 +37,18 @@ exit 3
     $wrapper = Join-Path $kit 'probe.cmd'
     # No "call": that would expand percent signs in the options a second time.
     [IO.File]::WriteAllText($wrapper, "@echo off`r`n`"%~dp0Install-Store.cmd`" %STORE_LTSC_TEST_ARGS%`r`n")
-    $elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     function Get-LauncherView([string] $Arguments) {
         $env:STORE_LTSC_TEST_ARGS = $Arguments
         try { $null = & cmd.exe /d /c "`"$wrapper`""; $code = $LASTEXITCODE } finally { Remove-Item Env:STORE_LTSC_TEST_ARGS -ErrorAction SilentlyContinue }
         Assert-True ($code -eq 3) "The launcher must return the installer's exit code, got $code."
         (Get-Content -LiteralPath (Join-Path $kit 'seen.txt') -Raw).Trim()
     }
-    $noni = "|noni=$elevated"
+    $noni = '|noni=True'
     Assert-True ((Get-LauncherView '') -eq "<-Source><Auto>$noni") "No options must run with -Source Auto, got '$(Get-LauncherView '')'."
     Assert-True ((Get-LauncherView '-SkipWinget -WorkDir ".\my pkgs"') -eq "<-Source><Auto><-SkipWinget><-WorkDir><.\my pkgs>$noni") 'Quoted options must arrive unchanged.'
     Assert-True ((Get-LauncherView '-WorkDir "D:\50%off" -Source Local') -eq "<-WorkDir><D:\50%off><-Source><Local>$noni") 'A percent sign in an option must arrive unchanged.'
     Assert-True ((Get-LauncherView '-DownloadOnly:$false') -eq "<-Source><Auto><-DownloadOnly><`$false>$noni") 'A switch value must reach install.ps1, which decides about elevation.'
-    Write-Host "PASS: the launcher passes options unchanged and leaves elevation to install.ps1 (tested $(if ($elevated) { 'elevated' } else { 'not elevated' }))."
+    Write-Host 'PASS: console launches are non-interactive and preserve options.'
 
     # Started from Explorer, the window closes when the launcher ends: install.ps1 must wait for Enter (-PauseAtEnd),
     # and must not get -NonInteractive, which would make that wait fail. These are the command lines Windows uses
