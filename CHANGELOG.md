@@ -3,10 +3,10 @@
 Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `install.ps1`. To run a specific release, use its tag in the address:
 
 ```powershell
-irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.0.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.0/install.ps1 | iex
 ```
 
-## [Unreleased]
+## [1.1.0] - 2026-12-13
 
 ### Changed
 

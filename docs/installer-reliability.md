@@ -103,7 +103,7 @@ A release is a tag `v<version>` that matches `$StoreLtscVersion` in `install.ps1
 
 1. Set `$StoreLtscVersion` in `install.ps1`.
 2. Add a `## [<version>] - <date>` section to `CHANGELOG.md`. The release workflow rejects a section marked `Unreleased`.
-3. Merge to `main`, then tag and push: `git tag v1.0.0 && git push origin v1.0.0`.
+3. Merge to `main`, then tag and push: `git tag v<version> && git push origin v<version>`.
 
 The [release workflow](../.github/workflows/release.yml) runs the tests under both engines, checks the tag against the script version, and publishes `install.ps1`, `Install-Store.cmd` and `SHA256SUMS.txt`. The release notes include the pinned one-line command. It publishes from Linux, so the files keep the repository's line endings and their hashes match the files served from `raw.githubusercontent.com/Softhe/Store-LTSC/<tag>/`.
 
