@@ -138,6 +138,7 @@ $script:ServiceSession = $true
 function Invoke-Winget { throw [ComponentModel.Win32Exception]::new(1920) }
 Reset-State
 Assert (-not (Test-WingetCommand) -and $script:FailCount -eq 0 -and ($script:Log -match 'ITEM WARN winget launch not verified')) 'An inaccessible alias in session 0 must be reported as unverified.'
+Assert ($script:Advisories.Count -eq 1 -and $script:Advisories[0] -match 'winget --version') 'The unverified winget launch must be repeated in the final summary as an advisory.'
 $script:ServiceSession = $false
 Reset-State
 Assert (-not (Test-WingetCommand) -and $script:FailCount -eq 1) 'The same alias error on a desktop is a failure.'

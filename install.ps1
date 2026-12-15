@@ -555,7 +555,7 @@ function Complete-Run {
     $advisories = @(if (Test-Path Variable:script:Advisories) { $script:Advisories })
     if ($advisories.Count -gt 0) {
         Write-Host ''
-        Write-Host '  Windows settings that can stop Microsoft Store from working:' -ForegroundColor Yellow
+        Write-Host '  Check these before using Microsoft Store:' -ForegroundColor Yellow
         foreach ($advice in $advisories) { Write-Host "    - $advice" -ForegroundColor Yellow }
     }
     if ($Hint) { Write-Host ''; Write-Host "  $Hint" }
@@ -1642,6 +1642,7 @@ function Test-WingetCommand {
                 $cause.NativeErrorCode -eq 1920 -and (Test-IsServiceSession)) {
                 Write-Log "winget alias inaccessible in session 0 (Win32 1920): $problem" 'WARN' -Quiet
                 Write-Item WARN 'winget launch not verified in session 0' 'Run winget --version from a signed-in desktop.'
+                $script:Advisories.Add('winget could not be started in this session (no desktop). After signing in, run winget --version to confirm it works.')
                 return $false
             }
         }
