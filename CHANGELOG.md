@@ -3,15 +3,21 @@
 Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `install.ps1`. To run a specific release, use its tag in the address:
 
 ```powershell
-irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.1/install.ps1 | iex
 ```
 
-## Unreleased
+## [1.1.1] - 2026-12-15
 
-- Include failed app deployments in registration and provisioning counts. Report apps left unattempted after a session 0 access denial separately.
-- Continue as soon as a Windows deployment command finishes instead of waiting for the next 120 ms progress refresh.
-- Stop deployment if Windows denies the first user registration in session 0 with `0x80070005`. Warn when the winget alias cannot be accessed in that session (Win32 error 1920).
-- Warn when an offline folder targets a different Windows build and check compatibility on the current PC.
+### Fixed
+
+- Installs without a desktop session, such as over SSH or from a task set to run whether the user is signed in or not, no longer fail every package. If Windows denies the first user registration with `0x80070005`, the installer stops there and tells you to run it again from an elevated desktop session. A later desktop run completes the install. Windows versions that allow this registration, such as LTSC 2021, install as before.
+- When winget cannot be started without a desktop session (Win32 error 1920), the installer now warns instead of failing, and the final summary reminds you to run `winget --version` after signing in.
+- The final summary now counts failed apps. A run where one of four apps registered reports "1 of 4" instead of "1 of 1", and apps that were never attempted are listed separately.
+
+### Changed
+
+- An offline folder prepared for a different Windows build now produces a warning. Each package is still checked against the current Windows version.
+- The installer continues as soon as a Windows deployment step finishes, instead of waiting for the next progress refresh.
 
 ## [1.1.0] - 2026-12-13
 
