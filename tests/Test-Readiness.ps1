@@ -133,6 +133,18 @@ try {
 Write-Host 'PASS: HTTP 4xx fails at once, 5xx is retried, and -RetryAll retries everything.'
 
 # 4. The winget run check.
+function Test-IsServiceSession { $script:ServiceSession }
+$script:ServiceSession = $true
+function Invoke-Winget { throw [ComponentModel.Win32Exception]::new(1920) }
+Reset-State
+Assert (-not (Test-WingetCommand) -and $script:FailCount -eq 0 -and ($script:Log -match 'ITEM WARN winget launch not verified')) 'An inaccessible alias in session 0 must be reported as unverified.'
+$script:ServiceSession = $false
+Reset-State
+Assert (-not (Test-WingetCommand) -and $script:FailCount -eq 1) 'The same alias error on a desktop is a failure.'
+$script:ServiceSession = $true
+function Invoke-Winget { throw [ComponentModel.Win32Exception]::new(5) }
+Reset-State
+Assert (-not (Test-WingetCommand) -and $script:FailCount -eq 1) 'Other Win32 errors in session 0 must still fail.'
 Reset-State
 function Invoke-Winget { param($Arguments, $TimeoutSeconds) [pscustomobject]@{ ExitCode = 0; Output = 'v1.30.310' } }
 Assert (Test-WingetCommand) 'A winget that prints its version runs.'

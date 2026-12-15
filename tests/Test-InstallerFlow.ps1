@@ -33,12 +33,30 @@ function Test-OfflineManifest {
     Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File
 }
 function Test-IsSystemAccount { $global:ReviewSystem }
+function Test-IsServiceSession { [bool]$global:ReviewServiceSession }
 function Get-OsArch { 'x64' }
 function Get-ItemProperty { param($Path) [pscustomobject]@{ CurrentBuildNumber = '26100'; UBR = 0 } }
 function Unblock-File { [CmdletBinding()]param([Parameter(ValueFromPipeline)]$InputObject) process { $global:ReviewUnblocked += $InputObject.Name } }
 function Install-OnePackage {
-    param($Package, [switch]$IsFramework)
+    param($Package, [switch]$IsFramework, [hashtable]$FailedSteps = @{})
     $global:ReviewInstallCalls++
+    if ($global:ReviewInstallCalls -lt $global:ReviewDenyRegistration) {
+        $global:ReviewRegistered += $Package.Identity
+        $script:Counts.Present++
+        return $true
+    }
+    if ($global:ReviewFailedApps -contains $Package.Identity.Name) {
+        $FailedSteps.Registration = $true
+        Add-Failure "Registration failed for $($Package.Identity.Name)"
+        return $false
+    }
+    if ($global:ReviewDenyRegistration -and -not $script:IsSystem) {
+        $script:RegistrationBlocked = $true
+        $FailedSteps.Registration = $true
+        $script:Counts.Failed++
+        Add-Failure 'Registration denied'
+        return $false
+    }
     if ($global:ReviewUnregistered -notcontains $Package.Identity.Name) { $global:ReviewRegistered += $Package.Identity }
     $true
 }
@@ -58,6 +76,8 @@ function Get-ServiceStartValue { param($Name) 3 }
 function Test-ServiceCanStart { param($Name) $true }
 function Get-PolicyValue { param($Hive, $Key, $Name) }
 function Test-WingetCommand { $true }
+function Write-Item { param($Status, $Text, $Note) $global:ReviewItems += "$Status $Text" }
+function Write-Host { param($Object, $ForegroundColor, [switch]$NoNewline) $global:ReviewOutput += "$Object" }
 function Start-Sleep { param($Seconds, $Milliseconds) }
 '@
 $bodyText = $body.Extent.Text
@@ -80,7 +100,9 @@ function New-TestPackage($Name, $Arch = 'x64', $Version = '1.0.0.0', $Dependenci
     $path
 }
 
-function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadOnly, [switch]$CollectLogs) {
+function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadOnly, [switch]$CollectLogs, [switch]$SkipWinget) {
+    $global:ReviewItems = @()
+    $global:ReviewOutput = @()
     $global:ReviewReads = 0
     $global:ReviewUnblocked = @()
     $global:ReviewInstallCalls = 0
@@ -89,12 +111,16 @@ function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadO
     $global:ReviewDownloads = 0
     $invocation = @{ Params = @{ WorkDir=$WorkDir; LogDir=(Join-Path $testRoot 'Logs'); Source=$Source; DownloadDir=''; DownloadTimeoutSeconds=1; KeepDownloads=$false; NoProvision=$true; SkipWinget=$false }; Bound=@{}; ScriptPath=$null; ScriptText='' }
     $invocation.Params.DownloadOnly = [bool]$DownloadOnly
+    $invocation.Params.SkipWinget = [bool]$SkipWinget
     $invocation.Params.CollectLogs = [bool]$CollectLogs
     if ($global:ReviewSystem) { $invocation.Params.NoProvision = $false }
     $result = @(New-Module -Name StoreFlowTest -ArgumentList $invocation -ReturnResult -ScriptBlock $moduleScript)
     return $result[-1]
 }
 $global:ReviewSystem = $false
+$global:ReviewServiceSession = $false
+$global:ReviewDenyRegistration = $false
+$global:ReviewFailedApps = @()
 $global:ReviewOnlineFixture = ''
 $global:ReviewStaleCache = $false
 $global:ReviewManifestError = ''
@@ -109,6 +135,18 @@ try {
     $null = New-TestPackage Microsoft.WindowsStore arm64 9.0.0.0
     $code = Invoke-Flow
     if ($code -ne 0 -or $global:ReviewInstallCalls -ne 4) { throw "Complete mixed-architecture flow expected code0/four installs, got $code / $global:ReviewInstallCalls" }
+    $global:ReviewFailedApps = @('Microsoft.StorePurchaseApp','Microsoft.XboxIdentityProvider','Microsoft.DesktopAppInstaller')
+    try { $code = Invoke-Flow } finally { $global:ReviewFailedApps = @() }
+    if ($code -ne 5 -or -not ($global:ReviewItems -match 'WARN This user: 1 of 4 attempted')) { throw "Failed apps disappeared from verification: $global:ReviewItems" }
+    $code = Invoke-Flow -SkipWinget
+    if ($code -ne 0 -or -not ($global:ReviewItems -match 'OK This user: 3 of 3 attempted')) { throw 'An intentionally excluded app must not count as attempted.' }
+    $global:ReviewDenyRegistration = $true
+    try { $code = Invoke-Flow } finally { $global:ReviewDenyRegistration = $false }
+    if ($code -ne 6 -or @($global:ReviewItems -match 'not attempted').Count -ne 3 -or -not ($global:ReviewItems -match 'WARN This user: 0 of 1 attempted')) { throw "Unattempted apps must be separate: $global:ReviewItems" }
+    if (-not ($global:ReviewOutput -match '3 not attempted') -or -not ($global:ReviewOutput -match 'Run again from an elevated desktop')) { throw 'Final Store failure summary must include recovery advice and unattempted count.' }
+    $global:ReviewDenyRegistration = 2
+    try { $code = Invoke-Flow } finally { $global:ReviewDenyRegistration = $false }
+    if ($code -ne 5 -or -not ($global:ReviewOutput -match '2 not attempted') -or -not ($global:ReviewOutput -match 'Run again from an elevated desktop')) { throw "Companion denial after healthy Store: $code / $global:ReviewOutput" }
     # Relative and implicit -Source Local folders resolve against the PowerShell location, not the process directory.
     Push-Location -LiteralPath (Split-Path -Parent $testRoot)
     try { $code = Invoke-Flow (Split-Path -Leaf $testRoot) } finally { Pop-Location }
@@ -129,6 +167,7 @@ try {
         if ((Invoke-Flow) -ne 6) { throw 'SYSTEM must fail when only the Store is missing from provisioning.' }
         $global:ReviewUnregistered = @('Microsoft.StorePurchaseApp')
         if ((Invoke-Flow) -ne 5) { throw 'SYSTEM must report a partial failure for a missing companion.' }
+        if (($global:ReviewItems -match 'This user:') -or -not ($global:ReviewItems -match 'WARN New users: 3 of 4 attempted')) { throw 'SYSTEM should show only provisioning results.' }
         $global:ReviewUnregistered = @()
         if ((Invoke-Flow) -ne 0) { throw 'SYSTEM must accept a complete provisioned set.' }
     } finally { $global:ReviewSystem = $false; $global:ReviewUnregistered = @() }
@@ -199,10 +238,28 @@ try {
         if ((Invoke-Flow -CollectLogs) -ne 0 -or $global:ReviewDiagnostics -ne 1) { throw 'Limited diagnostics must work without elevation.' }
     } finally { $global:ReviewElevated = $null }
     Write-Host 'PASS: installation requires explicit elevation and download-only and diagnostics remain available.'
+
+    # LTSC 2021 accepts registrations even when nobody is signed in.
+    $global:ReviewServiceSession = $true
+    try {
+        $code = Invoke-Flow
+        if ($code -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Session 0 must allow successful registration, got $code." }
+        $global:ReviewDenyRegistration = $true
+        $code = Invoke-Flow
+        if ($code -ne 6 -or $global:ReviewInstallCalls -ne 1) { throw "A blocked registration must stop deployment after one call, got $code / $global:ReviewInstallCalls." }
+        if ((Invoke-Flow -Source Online -DownloadOnly) -ne 8 -or $global:ReviewDownloads -ne 1) { throw 'Download-only must work without a desktop session.' }
+        $global:ReviewDiagnostics = 0
+        if ((Invoke-Flow -CollectLogs) -ne 0 -or $global:ReviewDiagnostics -ne 1) { throw 'Limited diagnostics must work without a desktop session.' }
+        # SYSTEM always runs in session 0 and only provisions.
+        $global:ReviewSystem = $true
+        $code = Invoke-Flow
+        if ($code -eq 7 -or $global:ReviewInstallCalls -eq 0) { throw "SYSTEM in session 0 must still install, got $code / $global:ReviewInstallCalls" }
+    } finally { $global:ReviewServiceSession = $false; $global:ReviewSystem = $false }
+    Write-Host 'PASS: session 0 permits registration and stops on a confirmed denial. Download-only, diagnostics and SYSTEM remain available.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($testRoot)
     if ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $resolved -Leaf) -like 'store-flow-test-*') { Remove-Item -LiteralPath $resolved -Recurse -Force }
-    Remove-Variable -Name ReviewSystem -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewSystem, ReviewServiceSession, ReviewDenyRegistration, ReviewItems, ReviewFailedApps, ReviewOutput -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewReads, ReviewOnlineFixture, ReviewStaleCache, ReviewUnblocked, ReviewManifestError -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewDiagnostics -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads -Scope Global -ErrorAction SilentlyContinue

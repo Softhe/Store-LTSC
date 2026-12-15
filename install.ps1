@@ -168,6 +168,8 @@ $script:FailCount = 0
 $script:Failures = New-Object System.Collections.Generic.List[string]
 $script:SupersededFrameworks = New-Object System.Collections.Generic.List[string]
 $script:ProvisionedCache = $null
+$script:RegistrationAttempts = 0
+$script:RegistrationBlocked = $false
 $script:IsOnline = $false
 $script:LicenseDirs = @()
 $script:CleanupDir = $null
@@ -190,6 +192,11 @@ function Test-IsSystemAccount {
     return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18'
 }
 
+function Test-IsServiceSession {
+    # Session 0 has no interactive desktop. Some Windows builds still allow registration.
+    return [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0
+}
+
 $script:StatusColors = @{ OK = 'Green'; SKIP = 'DarkCyan'; WARN = 'Yellow'; FAIL = 'Red' }
 $script:AppTitles = @{
     'Microsoft.WindowsStore'         = 'Microsoft Store'
@@ -207,7 +214,7 @@ $script:CursorHidden = $false
 $script:Glyph = @{ Full = '#'; Empty = '-'; Rule = '=' }
 $script:Spinner = '|', '/', '-', '\'
 $script:RunTimer = [Diagnostics.Stopwatch]::StartNew()
-$script:Counts = @{ Installed = 0; Present = 0; Failed = 0 }
+$script:Counts = @{ Installed = 0; Present = 0; Failed = 0; Unattempted = 0 }
 $script:StepNumber = 0
 $script:StepTotal = 0
 $script:InstallPosition = ''
@@ -539,6 +546,7 @@ function Complete-Run {
         $facts.Add("$($script:Counts.Installed) installed")
         if ($script:Counts.Present -gt 0) { $facts.Add("$($script:Counts.Present) already present") }
         if ($script:Counts.Failed -gt 0) { $facts.Add("$($script:Counts.Failed) failed") }
+        if ($script:Counts.Unattempted -gt 0) { $facts.Add("$($script:Counts.Unattempted) not attempted") }
     }
     if ($elapsed) { $facts.Add($elapsed) }
     $facts.Add("exit code $Code")
@@ -883,7 +891,8 @@ function Test-InstallResult {
     # Confirms the result with Windows instead of trusting cmdlet success: current-user registration and, when
     # provisioning, that every app and each dependency of the apps and installed frameworks is provisioned for new users.
     # Returns $false if the Store is not registered.
-    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]] $Applications, [object[]] $Frameworks = @())
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]] $Applications, [object[]] $Frameworks = @(),
+        [hashtable] $FailedApps = @{})
     $storeRegistered = $true
     $wingetRegistered = $false
     if (-not $script:IsSystem -and @($Applications).Count -gt 0) {
@@ -893,7 +902,9 @@ function Test-InstallResult {
             # Windows can still be servicing a package it registered moments ago, for example adding a language
             # resource pack, and leaves it out of the list meanwhile. Seen on 2026-11-24: App Installer was registered
             # with status Ok, missing in the same second while its Swedish resource pack was added, then Ok again.
-            for ($wait = 1; $registered.Count -eq 0 -and $wait -le $script:RegistrationGraceSeconds; $wait++) {
+            # Only suppress a failure already reported for this particular step.
+            $registrationFailed = $FailedApps.ContainsKey($app.Identity.Name) -and $FailedApps[$app.Identity.Name].ContainsKey('Registration')
+            for ($wait = 1; $registered.Count -eq 0 -and -not $registrationFailed -and $wait -le $script:RegistrationGraceSeconds; $wait++) {
                 Start-Sleep -Seconds 1
                 $registered = @(Find-InstalledFramework -Identity $app.Identity -Scope CurrentUser -App)
                 if ($registered.Count -gt 0) { Write-Log "$($app.Identity.Name) was registered after $wait more second(s)" -Quiet }
@@ -905,16 +916,17 @@ function Test-InstallResult {
                 continue
             }
             Write-Log "Not registered for the current user after installation: $($app.Identity.Name)" 'ERROR'
-            Add-Failure "$($app.Identity.Name) is not registered for the current user"
+            if (-not $registrationFailed) { Add-Failure "$($app.Identity.Name) is not registered for the current user" }
             if ($app.Identity.Name -eq 'Microsoft.WindowsStore') { $storeRegistered = $false }
         }
-        if ($verified -gt 0) { Write-Item $(if ($verified -eq @($Applications).Count) { 'OK' } else { 'WARN' }) "This user: $verified of $(@($Applications).Count) app(s) registered and ready" }
+        Write-Item $(if ($verified -eq $Applications.Count) { 'OK' } else { 'WARN' }) "This user: $verified of $($Applications.Count) attempted app(s) registered and ready"
         if ($wingetRegistered) { $null = Test-WingetCommand }
     }
     if (-not $script:DoProvision) { return $storeRegistered }
 
     $provisioned = @(Get-ProvisionedIdentity -Refresh)
     $problems = 0
+    $provisionedApps = 0
     $appNames = @($Applications | ForEach-Object { $_.Identity.Name })
     # Frameworks' own dependencies count too: an app can rely on them through a framework.
     foreach ($pkg in @($Applications) + @($Frameworks)) {
@@ -923,9 +935,12 @@ function Test-InstallResult {
             if ($script:IsSystem -and $pkg.Identity.Name -eq 'Microsoft.WindowsStore') { $storeRegistered = $false }
             $problems++
             Write-Log "Not provisioned for new users after installation: $($pkg.Identity.Name)" 'ERROR'
-            Add-Failure "$($pkg.Identity.Name) is not provisioned for new users"
+            if (-not $FailedApps.ContainsKey($pkg.Identity.Name) -or -not $FailedApps[$pkg.Identity.Name].ContainsKey('Provisioning')) {
+                Add-Failure "$($pkg.Identity.Name) is not provisioned for new users"
+            }
             continue
         }
+        if ($isApp) { $provisionedApps++ }
         foreach ($dep in $pkg.Identity.Dependencies) {
             $expectedFamily = if ($dep.Publisher) { $dep.Name + '_' + (Get-PublisherId $dep.Publisher) } else { $null }
             $match = @($provisioned | Where-Object { $_.Name -eq $dep.Name -and (-not $expectedFamily -or $_.Family -eq $expectedFamily) -and ($_.Arch -eq 'neutral' -or $_.Arch -eq $dep.Arch) -and $_.Version -ge $dep.MinVersion })
@@ -936,10 +951,13 @@ function Test-InstallResult {
         }
     }
     if ($problems -eq 0) {
-        Write-Item OK "New users: $(@($Applications).Count) app(s) provisioned with all dependencies"
+        Write-Item OK "New users: $provisionedApps of $($Applications.Count) attempted app(s) provisioned with all dependencies"
         foreach ($name in $script:SupersededFrameworks) {
             Write-Log "Not provisioning ${name} is harmless: newer provisioned frameworks satisfy every app dependency." -Quiet
         }
+    }
+    else {
+        Write-Item WARN "New users: $provisionedApps of $($Applications.Count) attempted app(s) provisioned" "$problems provisioning or dependency check(s) failed"
     }
     return $storeRegistered
 }
@@ -1176,7 +1194,8 @@ function Invoke-Deployment {
                 Write-Log "Windows is still working on $Activity ($Detail). This step can take several minutes. Leave the installer open."
             }
             Show-Activity -Text $Activity -Fraction $fraction -Detail (('{0}  {1}' -f $Detail, (Format-Clock $timer.Elapsed)).Trim())
-            Start-Sleep -Milliseconds 120
+            # Wake immediately when Windows finishes, even between progress updates.
+            $null = $async.AsyncWaitHandle.WaitOne(120)
         }
         try { $null = $shell.EndInvoke($async) }
         catch {
@@ -1199,7 +1218,8 @@ function Install-OnePackage {
     # the console gets a single result line.
     param(
         [Parameter(Mandatory)] $Package,
-        [switch] $IsFramework
+        [switch] $IsFramework,
+        [hashtable] $FailedSteps = @{}
     )
 
     $path = $Package.File.FullName
@@ -1274,6 +1294,7 @@ function Install-OnePackage {
                 $ok = $false
                 $problem = "provisioning failed: $msg"
                 Add-Failure "Provisioning failed: $name"
+                $FailedSteps.Provisioning = $true
             }
         }
     }
@@ -1294,6 +1315,7 @@ function Install-OnePackage {
                 $register = @{ Path = $path; ForceApplicationShutdown = $true }
                 # Only the legacy Xbox Identity Provider (2017.x) has a higher version number than its replacement.
                 if ($Package.Identity.Name -eq 'Microsoft.XboxIdentityProvider') { $register.ForceUpdateFromAnyVersion = $true }
+                $script:RegistrationAttempts++
                 Invoke-Deployment -Command 'Add-AppxPackage' -Parameters $register -Activity $title -Detail "${position}registering for this user"
                 Write-Log "Install OK: $name" -Quiet
                 $changed = $true
@@ -1328,6 +1350,11 @@ function Install-OnePackage {
                     $ok = $false
                     if (-not $problem) { $problem = "install failed: $msg" }
                     Add-Failure "Install failed (current user): $name"
+                    $FailedSteps.Registration = $true
+                    if ($script:RegistrationAttempts -eq 1 -and $code -eq '0x80070005' -and (Test-IsServiceSession)) {
+                        $script:RegistrationBlocked = $true
+                        Write-Log 'Windows denied the first user registration in session 0 (0x80070005). Stopping further deployments. Some packages may already be provisioned. Run again as administrator from a signed-in desktop or Remote Desktop, or use SYSTEM for provisioning only.' 'ERROR'
+                    }
                 }
             }
         }
@@ -1606,7 +1633,18 @@ function Test-WingetCommand {
             }
             else { $problem = ('winget exited with code 0x{0:X8}: {1}' -f $result.ExitCode, $result.Output) }
         }
-        catch { $problem = Format-ErrorText $_.Exception.Message }
+        catch {
+            $problem = Format-ErrorText $_.Exception.Message
+            # The App Execution Alias can be inaccessible in session 0 even after
+            # successful registration. Preserve the retry and all other failures.
+            $cause = $_.Exception.GetBaseException()
+            if ($attempt -eq 2 -and $cause -is [ComponentModel.Win32Exception] -and
+                $cause.NativeErrorCode -eq 1920 -and (Test-IsServiceSession)) {
+                Write-Log "winget alias inaccessible in session 0 (Win32 1920): $problem" 'WARN' -Quiet
+                Write-Item WARN 'winget launch not verified in session 0' 'Run winget --version from a signed-in desktop.'
+                return $false
+            }
+        }
         if ($attempt -eq 1) { Start-Sleep -Seconds 3 }
     }
     Write-Log "winget does not run: $problem" 'WARN' -Quiet
@@ -2085,6 +2123,9 @@ function Test-OfflineManifest {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     if ($manifest.SchemaVersion -ne 1) { throw 'Unsupported offline package manifest schema' }
     if ($manifest.OsArch -ne $OsArch) { throw "Offline packages target $($manifest.OsArch), not $OsArch" }
+    if ($manifest.PSObject.Properties['Build'] -and $manifest.Build -ne $Build) {
+        Write-Log "Offline folder prepared for Windows build $($manifest.Build). This PC runs build $Build. Checking package compatibility with this PC." 'WARN'
+    }
     foreach ($family in $Families) {
         if (@($manifest.RequestedFamilies) -notcontains $family) { throw "Offline manifest does not include requested app $family" }
         if (@($manifest.MissingFamilies) -contains $family) { throw "Offline package manifest records a missing requested app: $family" }
@@ -2778,8 +2819,9 @@ try {
         Write-Log "Selected $($apps.Count) app(s) and $($sortedFw.Count) framework(s)" -Console "$($apps.Count) app(s) and $($sortedFw.Count) framework(s) ready to install"
     }
 
-    # Apps whose install steps succeeded; their result is verified independently below.
-    $installedApps = New-Object System.Collections.Generic.List[object]
+    # Provisioning can succeed even when registration fails, and vice versa.
+    $attemptedApps = New-Object System.Collections.Generic.List[object]
+    $failedApps = @{}
     $total = $sortedFw.Count + $apps.Count
     $done = 0
     $storeOk = $false
@@ -2789,6 +2831,11 @@ try {
         Write-Log ('Framework (rank {0}): {1}' -f $fw.Rank, $fw.File.Name) -Quiet
         $script:InstallPosition = "$($done + 1) of $total"
         $null = Install-OnePackage -Package $fw -IsFramework
+        if ($script:RegistrationBlocked) {
+            $script:Counts.Unattempted = $total - $done - 1
+            Write-Item WARN "Deployment stopped: $($sortedFw.Count - $done - 1) framework(s) and $($apps.Count) app(s) not attempted"
+            return (Complete-Run 6 'User registration denied in session 0' 'Run again from an elevated desktop session.')
+        }
         $done++
     }
 
@@ -2797,9 +2844,18 @@ try {
         $title = if ($script:AppTitles.ContainsKey($app.Identity.Name)) { $script:AppTitles[$app.Identity.Name] } else { $app.Identity.Name }
         Write-Log "Installing $title`: $($app.File.Name)" -Quiet
         $script:InstallPosition = "$($done + 1) of $total"
-        $appOk = Install-OnePackage -Package $app
-        if ($appOk) { $installedApps.Add($app) }
+        $failedSteps = @{}
+        $appOk = Install-OnePackage -Package $app -FailedSteps $failedSteps
+        $attemptedApps.Add($app)
+        if (-not $appOk) { $failedApps[$app.Identity.Name] = $failedSteps }
         if ($app -eq $store) { $storeOk = $appOk }
+        if ($script:RegistrationBlocked) {
+            $script:Counts.Unattempted = $apps.Count - $attemptedApps.Count
+            foreach ($remaining in ($apps | Select-Object -Skip $attemptedApps.Count)) {
+                Write-Item WARN "$(Format-AppTitle $remaining.Identity.Name) not attempted" 'Deployment stopped after registration was denied'
+            }
+            break
+        }
         $done++
     }
     $script:InstallPosition = ''
@@ -2807,7 +2863,7 @@ try {
 
     Write-Section 'Verifying'
     try {
-        if (-not (Test-InstallResult -Applications $installedApps.ToArray() -Frameworks $sortedFw)) { $storeOk = $false }
+        if (-not (Test-InstallResult -Applications $attemptedApps.ToArray() -Frameworks $sortedFw -FailedApps $failedApps)) { $storeOk = $false }
     }
     catch {
         if ($script:IsSystem) { $storeOk = $false }
@@ -2822,6 +2878,10 @@ try {
     Write-Log 'If the Store does not open, see Event Viewer > Applications and Services Logs > Microsoft > Windows > AppXDeployment-Server.' -Quiet
 
     # Open the Store from the Start menu. A restart helps if it does not start on a freshly installed system.
+    if ($script:RegistrationBlocked) {
+        $exitCode = if ($storeOk) { 5 } else { 6 }
+        return (Complete-Run $exitCode 'User registration denied in session 0' 'Run again from an elevated desktop session.')
+    }
     $hint = if ($script:Counts.Installed -gt 0) { 'Open Microsoft Store from the Start menu. If it does not start, restart Windows and try again.' } else { $null }
     if (-not $storeOk) { return (Complete-Run 6 'Microsoft Store could not be installed' 'See the log and Event Viewer > Microsoft > Windows > AppXDeployment-Server.') }
     if ($script:FailCount -gt 0) { return (Complete-Run 5 'Microsoft Store is installed, with problems' $hint) }

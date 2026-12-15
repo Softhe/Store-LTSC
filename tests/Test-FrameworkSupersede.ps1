@@ -48,6 +48,8 @@ function Reset-State {
     $script:DoProvision = $true; $script:IsSystem = $false; $script:IsOnline = $true; $script:LicenseDirs = @()
     $script:LiveUi = $false; $script:InstallPosition = ''; $script:Counts = @{ Installed = 0; Present = 0; Failed = 0 }
     $script:RegistrationGraceSeconds = 0
+    $script:RegistrationAttempts = 0
+    $script:RegistrationBlocked = $false
 }
 
 # 1. Newer framework already provisioned: no older provisioning attempt, no failure.
@@ -86,7 +88,7 @@ Assert ($script:FailCount -eq 1) 'A nested framework missing for new users must 
 $script:FailCount = 0; $script:Failures.Clear(); $script:Log.Clear()
 $script:ProvisionedNames = @('Microsoft.UI.Xaml.2.8_8.2511.26001.0_x64__8wekyb3d8bbwe')
 $null = Test-InstallResult -Applications @($store)
-Assert ($script:FailCount -eq 1 -and -not ($script:Log | Where-Object { $_ -match 'New users: .* provisioned' })) 'An unprovisioned app must not be reported as verified.'
+Assert ($script:FailCount -eq 1 -and ($script:Log -match 'ITEM WARN New users: 0 of 1 attempted')) 'Missing provisioning must show a zero count and a warning.'
 
 # 2e. A registration Windows is still finishing (2026-11-24 LTSC 2024 VM: App Installer missing for a moment while its
 #     language pack was added) is waited for; one that never appears is still a failure.
@@ -97,6 +99,17 @@ $script:FailCount = 0; $script:Failures.Clear(); $script:RegistrationGraceSecond
 Assert ((Test-InstallResult -Applications @($store)) -and $script:FailCount -eq 0 -and $script:Sleeps -eq 2) 'A registration that appears within the grace period must pass without waiting longer.'
 $script:UserPackages = @(); $script:Sleeps = 100; $script:FailCount = 0; $script:Failures.Clear(); $script:RegistrationGraceSeconds = 3
 Assert (-not (Test-InstallResult -Applications @($store)) -and $script:FailCount -eq 1 -and $script:Sleeps -eq 103) 'A registration that never appears must fail after the grace period.'
+$script:Log.Clear()
+$failed = @{ 'Microsoft.WindowsStore' = @{ Registration = $true } }
+$result = Test-InstallResult -Applications @($store) -FailedApps $failed
+Assert (-not $result -and $script:FailCount -eq 1 -and $script:Sleeps -eq 103) 'A reported deployment failure must not be counted twice or incur the grace period.'
+Assert (($script:Log -match 'ITEM WARN This user: 0 of 1 attempted') -and ($script:Log -match 'ITEM OK New users: 1 of 1 attempted')) 'Report provisioning independently of failed registration.'
+$script:ProvisionedNames = @()
+$null = Test-InstallResult -Applications @($store) -FailedApps $failed
+Assert ($script:FailCount -eq 2 -and $script:Failures[-1] -match 'not provisioned') 'A registration error must not hide missing provisioning.'
+$failed['Microsoft.WindowsStore'].Provisioning = $true
+$null = Test-InstallResult -Applications @($store) -FailedApps $failed
+Assert ($script:FailCount -eq 2) 'Reported provisioning and registration errors must not be counted again.'
 Remove-Item Function:\Start-Sleep; $script:RegistrationGraceSeconds = 0
 
 foreach ($provisioned in '', 'Microsoft.WindowsStore_1.0.0.0_neutral_~_8wekyb3d8bbwe') {
@@ -243,4 +256,19 @@ try {
     Assert ((Find-License -PackagePath (Join-Path $nameDir 'winget.msixbundle') -Identity $wingetIdentity) -eq $exact) 'A valid <PackageFamilyName>.xml must still be preferred.'
 } finally { Remove-Item -LiteralPath $licenseDir -Recurse -Force }
 
+
+function Test-IsServiceSession { $script:ServiceSession }
+function Add-AppxPackage { param($Path, [switch]$ForceApplicationShutdown) throw $script:RegistrationError }
+foreach ($case in @(
+    @($true, 0, '0x80070005', $true),
+    @($false, 0, '0x80070005', $false),
+    @($true, 1, '0x80070005', $false),
+    @($true, 0, '0x80073CF0', $false)
+)) {
+    Reset-State
+    $script:ServiceSession, $script:RegistrationAttempts, $script:RegistrationError, $expected = $case
+    $ok = Install-OnePackage -Package $xaml -IsFramework
+    Assert (-not $ok -and $script:FailCount -eq 1) 'Registration errors must still count as failures.'
+    Assert ($script:RegistrationBlocked -eq $expected) "Unexpected session stop for $case"
+}
 Write-Host 'PASS: superseded frameworks and newer installed apps are skipped or deferred to verification, older apps are upgraded, real failures are counted, errors log on one line, and App Installer gets its license.'
