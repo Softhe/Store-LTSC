@@ -8,7 +8,8 @@ foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePacka
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
-function Write-Log { param($Message, $Level) }
+function Write-Log { param($Message, $Level) if ($Level -eq 'WARN') { $script:Warnings += $Message } }
+$script:Warnings = @()
 function Write-Item { param($Status, $Text, $Note) }
 function Show-Activity { param($Text, $Fraction, $Detail) }
 function Clear-LiveLine { }
@@ -27,6 +28,9 @@ try {
     Save-Manifest
     $result = @(Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19041 -Families Store)
     if ($result.Count -ne 1) { throw 'Expected one verified file' }
+    if ($script:Warnings.Count) { throw 'Matching builds must not warn.' }
+    $result = @(Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19044 -Families Store)
+    if ($result.Count -ne 1 -or -not ($script:Warnings -match '19041.*19044')) { throw 'Different builds must warn and still verify the package.' }
     Assert-Throws { Test-OfflineManifest -Directory $folder -OsArch arm64 -Build 19041 -Families Store } 'target'
     Assert-Throws { Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19041 -Families Winget } 'does not include'
     $manifest.MissingFamilies = @('Winget'); Save-Manifest

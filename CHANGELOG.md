@@ -6,6 +6,13 @@ Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `inst
 irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.0/install.ps1 | iex
 ```
 
+## Unreleased
+
+- Include failed app deployments in registration and provisioning counts. Report apps left unattempted after a session 0 access denial separately.
+- Continue as soon as a Windows deployment command finishes instead of waiting for the next 120 ms progress refresh.
+- Stop deployment if Windows denies the first user registration in session 0 with `0x80070005`. Warn when the winget alias cannot be accessed in that session (Win32 error 1920).
+- Warn when an offline folder targets a different Windows build and check compatibility on the current PC.
+
 ## [1.1.0] - 2026-12-13
 
 ### Changed

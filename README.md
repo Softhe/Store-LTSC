@@ -162,6 +162,8 @@ On a Windows machine with internet access, download the packages:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1))) -DownloadOnly -DownloadDir D:\StorePkgs
 ```
 
+A folder prepared for a different Windows build produces a warning. The installer still verifies the files and checks each package against the current Windows version.
+
 The script picks packages for the architecture and Windows build of the machine that downloads them. To prepare a folder for a different target, name its build and architecture. For example, for an ARM64 PC running LTSC 2021:
 
 ```powershell
@@ -221,7 +223,7 @@ The first step of each install checks these settings. Problems that do not stop 
 > [!IMPORTANT]
 > **`-FixServices` may need a restart.** Windows doesn't let administrators change AppX Deployment Service, Client License Service or Delivery Optimization while it runs. The script changes their setting in the registry instead, and Windows applies it at the next restart. If AppX Deployment Service was disabled, the run stops with exit code 9 and asks you to restart Windows, then run the installer again. Each line in the output says whether a change applies now or after a restart.
 
-After installing, the script runs `winget --version` once to confirm that winget starts.
+After confirming App Installer registration, the script runs `winget --version` and retries once if needed.
 
 ### Reporting a problem
 
@@ -244,10 +246,12 @@ It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windo
 | 3 | PowerShell is not in FullLanguage mode. |
 | 4 | A required package or dependency is missing, incompatible or invalid. |
 | 5 | Microsoft Store installed, but another step failed. A requested app was unavailable, an install or provisioning step failed, verification could not confirm a companion app or a dependency for new users, or winget did not start. In download-only mode, the download set is incomplete. |
-| 6 | Microsoft Store failed to install or provision, or Windows did not register it for the current user. |
+| 6 | Microsoft Store failed to install or provision, or Windows did not register it for the current user. This also covers a session 0 denial during framework deployment before the Store could be checked. |
 | 7 | A fatal error, an unknown option or an invalid setting stopped the run. |
 | 8 | A package lookup, download or verification failed, or a drive lacks the free space the packages need. The script checks the space before it downloads anything. |
 | 9 | AppX Deployment Service or State Repository Service is disabled or missing, so Windows cannot install apps. `-FixServices` sets a disabled service to Manual. If the output asks you to restart Windows, restart, then run the installer again. |
+
+In session 0 (for example over SSH), Windows may deny the first user registration with `0x80070005`. If this happens, deployment stops. Run the installer again from an elevated desktop session. If the winget alias is inaccessible in session 0 (Win32 error 1920), the installer warns that launch is unverified. Run `winget --version` after signing in.
 
 When you run the script through `irm | iex`, it puts the exit code in `$LASTEXITCODE` and leaves the PowerShell window open. Early checks, such as the language mode or the Windows build, can stop the script before it creates a log.
 
