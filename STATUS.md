@@ -39,4 +39,4 @@ What 1.1.1 changed is in [CHANGELOG.md](CHANGELOG.md). In short:
 ## Where things are
 
 - Release process and tests still needed before a release: [docs/installer-reliability.md](docs/installer-reliability.md).
-- A pushed `v*` tag runs the release workflow (`.github/workflows/release.yml`). It requires `$StoreLtscVersion` to match the tag and a dated `## [x.y.z] - date` section in CHANGELOG.md.
+- A pushed `v*` tag runs the release workflow (`.github/workflows/release.yml`). It requires `$StoreLtscVersion` to match the tag and a `## [x.y.z]` section in CHANGELOG.md whose heading doesn't say `Unreleased`. It doesn't check for a date, so add the date to the heading yourself, as in `## [1.1.1] - 2026-12-15`.
