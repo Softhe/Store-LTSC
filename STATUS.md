@@ -1,0 +1,42 @@
+# Project status
+
+Last updated: 2026-12-16. Update this file at each milestone so a new session can pick up from here.
+
+## Current release
+
+**v1.1.1**, published 2026-12-15 from `main` at `1020c96` (PR #13 and the release PR #14).
+Assets: `install.ps1`, `Install-Store.cmd` and `SHA256SUMS.txt`. The downloaded assets match `SHA256SUMS.txt` and the raw files at the `v1.1.1` tag.
+
+What 1.1.1 changed is in [CHANGELOG.md](CHANGELOG.md). In short:
+
+- In session 0 (SSH, WinRM, services, scheduled tasks without a desktop), the script stops at the first per-user registration that Windows denies with 0x80070005, and explains how to recover. It doesn't block session 0 outright, because session 0 works on LTSC 2021.
+- When winget can't start in session 0 (Win32 error 1920), the script prints a warning and repeats it as a reminder in the final summary.
+- The script warns when an offline folder was built for a different Windows build.
+- The summary counts failed apps correctly ("1 of 4").
+- The deployment wait loop wakes as soon as Windows finishes, instead of after a fixed 120 ms sleep.
+
+## Verified
+
+| Evidence | Result |
+|---|---|
+| Unit tests (`tests/Run-Tests.ps1`) | Pass on Windows PowerShell 5.1 and PowerShell 7, locally and in CI. |
+| LTSC 2024 VM (build 26100) | 8 of 8 scenarios passed, including recovery after a partial SSH failure, and a SYSTEM install followed by user sign-in. |
+| LTSC 2021 VM (build 19044) | Session 0 install works. The winget 1920 warning, the offline build warning and the rejection of a tampered package (exit 4) all behave as expected. |
+| Release workflow | Run 49572206401 passed (tests on both engines, then publish). |
+| Published v1.1.1 on a clean LTSC 2021 VM | Pass (2026-12-16). Downloaded from the release, hash matched `SHA256SUMS.txt`, exit code 0, all 10 packages installed and provisioned. The only warning was the expected session 0 winget one. Run over SSH while other VMs shared the host, so its 184 s is not comparable with the timings below. Not covered: winget and the Store window from a signed-in desktop. |
+
+## Decisions
+
+- **No parallel downloads or concurrent installs.** We tried them to speed up installs. On a quiet LTSC 2024 host they made a full install slower: 95.9 s against an 86.0 s baseline. Only the deployment wake-up change was kept.
+- **Windows provisioning takes most of the install time**, about 53 s of about 86 s on a quiet host. App Installer provisioning alone is about 22 s and grows with the bundle size. We found no safe way to shorten it, so the 50% speed-up target was not reached for online installs.
+- **The offline flow is the fast path for several PCs.** Running `-DownloadOnly` once and then `-Source Local` on each PC took 54.6 s against 103.3 s online on LTSC 2021 (one run each). The README points this out.
+- **LTSC 2024 needs a desktop session or SYSTEM.** In session 0 on build 26100, per-user registration fails with 0x80070005. A SYSTEM run only provisions the apps, and Windows registers them for each user at sign-in.
+
+## Pending
+
+- Nothing is planned. Ideas for later releases go here.
+
+## Where things are
+
+- Release process and tests still needed before a release: [docs/installer-reliability.md](docs/installer-reliability.md).
+- A pushed `v*` tag runs the release workflow (`.github/workflows/release.yml`). It requires `$StoreLtscVersion` to match the tag and a `## [x.y.z]` section in CHANGELOG.md whose heading doesn't say `Unreleased`. It doesn't check for a date, so add the date to the heading yourself, as in `## [1.1.1] - 2026-12-15`.
