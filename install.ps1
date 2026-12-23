@@ -116,7 +116,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
 # Keep parameter binding and all implementation variables out of the caller's scope.
 $OriginalScriptText = '#Requires -Version 5.1' + [Environment]::NewLine + '& {' + [Environment]::NewLine + $MyInvocation.MyCommand.ScriptBlock.ToString() + [Environment]::NewLine + '} $args $PSCommandPath'
 # Release version. The release workflow checks that the pushed tag (v<version>) matches it.
-$StoreLtscVersion = '1.1.1'
+$StoreLtscVersion = '1.1.2'
 function Invoke-StoreLtsc {
 [CmdletBinding()]
 param(
