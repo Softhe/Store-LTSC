@@ -1879,9 +1879,19 @@ function Test-PermanentWebError {
     return $false
 }
 
+function Test-DiskFullError {
+    # Windows reports a full disk as ERROR_DISK_FULL (112) or ERROR_HANDLE_DISK_FULL (39).
+    param($Exception)
+    for ($e = $Exception; $e; $e = $e.InnerException) {
+        if (@(0x80070070, 0x80070027) -contains $e.HResult) { return $true }
+    }
+    return $false
+}
+
 function Invoke-WithRetry {
     # Retries timeouts, connection failures and server errors. A permanent HTTP client error fails at once, unless
-    # -RetryAll is given (package downloads: each attempt asks for a fresh download address).
+    # -RetryAll is given (package downloads: each attempt asks for a fresh download address). A full disk always
+    # fails at once, marked like the shortage Assert-DiskSpace reports, so the caller can tell it from a network failure.
     param(
         [Parameter(Mandatory)][scriptblock] $Action,
         [Parameter(Mandatory)][string] $What,
@@ -1891,6 +1901,11 @@ function Invoke-WithRetry {
     for ($i = 1; ; $i++) {
         try { return (& $Action) }
         catch {
+            if (Test-DiskFullError $_.Exception) {
+                $full = New-Object IO.IOException "$What failed: $($_.Exception.Message)", $_.Exception
+                $full.Data['StoreLtscDiskSpace'] = $true
+                throw $full
+            }
             if ($i -ge $Attempts) { throw "$What failed after $Attempts attempts: $($_.Exception.Message)" }
             if (-not $RetryAll -and (Test-PermanentWebError $_.Exception)) { throw "$What failed: $($_.Exception.Message)" }
             Write-Log "$What failed (attempt $i/$Attempts): $($_.Exception.Message); retrying" 'WARN'

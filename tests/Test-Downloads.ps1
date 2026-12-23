@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $tokens = $null; $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\install.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePackages', 'Test-PackageFile', 'Save-PackageDownload', 'Save-OnlinePackage', 'Add-Failure', 'Get-PublisherId', 'Assert-DiskSpace', 'Get-FreeBytes', 'Get-Fe3Timestamp')) {
+foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePackages', 'Test-PackageFile', 'Save-PackageDownload', 'Save-OnlinePackage', 'Add-Failure', 'Get-PublisherId', 'Assert-DiskSpace', 'Get-FreeBytes', 'Get-Fe3Timestamp', 'Test-DiskFullError', 'Test-PermanentWebError', 'Invoke-WithRetry')) {
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -188,6 +188,31 @@ try {
         Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041 } 'mock Store failure'
     }
     Write-Host 'PASS: a failed companion download does not stop the Store install.'
+    # A disk that fills up during a companion download stops the run at once. Other write errors are retried.
+    & {
+        function Start-Sleep { param($Seconds) }
+        function Get-WuCategoryId { param($PackageFamilyName) $PackageFamilyName }
+        function Get-Fe3PackageList { param($CategoryId, $Cookie, $DeviceAttributes) if ($CategoryId -eq 'Store') { New-Offer sample Store } else { New-Offer diskfull Companion } }
+        function Get-Fe3FileUrl { param($Package, $DeviceAttributes) 'unused' }
+        function Save-PackageDownload {
+            param($Url, $Path, $TimeoutSeconds, $OnProgress)
+            $script:WriteAttempts++
+            # Same shape as a failed FileStream.Write: PowerShell wraps the IOException.
+            throw (New-Object Management.Automation.MethodInvocationException 'mock write failure', (New-Object IO.IOException 'mock', $script:WriteError))
+        }
+        $DownloadTimeoutSeconds = 30
+        foreach ($code in 0x80070070, 0x80070027) {
+            $script:WriteError = $code; $script:WriteAttempts = 0; $caught = $null
+            try { $null = @(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041) } catch { $caught = $_.Exception }
+            if (-not $caught -or -not $caught.Data.Contains('StoreLtscDiskSpace')) { throw "A full disk must stop the run as a disk-space failure, got: $caught" }
+            if ($script:WriteAttempts -ne 1) { throw "A full disk must not be retried, got $($script:WriteAttempts) attempts" }
+        }
+        # ERROR_NETNAME_DELETED: a dropped network folder is not a full disk.
+        $script:WriteError = 0x80070040; $script:WriteAttempts = 0; $script:FailCount = 0; $script:Failures.Clear()
+        $null = @(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041)
+        if ($script:WriteAttempts -ne 3 -or $script:FailCount -ne 1) { throw 'Another write error must be retried and stay a partial failure.' }
+    }
+    Write-Host 'PASS: a disk that fills up during a companion download stops the run.'
     $script:Unsupported = @('used.appx'); $script:FailCount = 0; $script:Failures.Clear()
     $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 -RequireComplete)
     $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json

@@ -8,7 +8,7 @@ $installerText = Get-Content -LiteralPath $installerPath -Raw
 $tokens = $null; $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($installerText, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-$names = @('Invoke-SystemReadiness', 'Get-DeploymentErrorCode', 'Test-PermanentWebError', 'Invoke-WithRetry', 'Protect-DiagnosticText', 'Test-WingetCommand', 'Format-Brief', 'Format-ErrorText', 'Add-Failure')
+$names = @('Invoke-SystemReadiness', 'Get-DeploymentErrorCode', 'Test-PermanentWebError', 'Test-DiskFullError', 'Invoke-WithRetry', 'Protect-DiagnosticText', 'Test-WingetCommand', 'Format-Brief', 'Format-ErrorText', 'Add-Failure')
 foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
     if ($node.Name -in $names) { . ([scriptblock]::Create($node.Extent.Text)) }
 }
