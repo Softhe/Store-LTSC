@@ -73,7 +73,7 @@ You can run the command again at any time, for example to repair an installation
 The command above always runs the newest script on `main`. To run a fixed [release](https://github.com/Softhe/Store-LTSC/releases), put its tag in the address:
 
 ```powershell
-irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.2/install.ps1 | iex
 ```
 
 Each release lists the SHA-256 of `install.ps1` and `Install-Store.cmd`, and [CHANGELOG.md](CHANGELOG.md) lists what changed. The script prints its version at the start of each run and in the log.

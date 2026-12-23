@@ -3,19 +3,21 @@
 Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `install.ps1`. To run a specific release, use its tag in the address:
 
 ```powershell
-irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.2/install.ps1 | iex
 ```
 
-## [1.1.2] - Unreleased
+## [1.1.2] - 2026-12-23
 
 ### Fixed
 
 - Online downloads work on PCs whose regional format does not separate the time with colons, such as Finnish. Before, every request to Microsoft's delivery service failed with HTTP 500 and the run ended with exit code 8.
 - `Install-Store.cmd` accepts an `&` in a quoted folder, such as `-WorkDir "D:\R&D" -Source Local`. Before, the folder and every option after it were lost, and the run stopped with exit code 7.
 - When a connection closes early, the next attempt in the same run resumes the download where it stopped, if the server reported the file size. Before, the partial file was discarded and the download started again.
-- If a companion app cannot be downloaded, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8. A full disk still stops the run.
+- If a companion app cannot be downloaded, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8. A full disk still stops the run. If you automate installs, check for exit code 5 as well.
 - In a PowerShell session that is not in FullLanguage mode, the script now stops with exit code 3 and a clear message. Before, it failed with a PowerShell error and did not set that exit code.
 - `-CollectLogs` also removes the SIDs of Microsoft Entra ID accounts, and removes user and computer names whatever the regional format. With the Turkish format, names that differed only in upper and lower case could stay in the zip.
+- If the package of a companion app cannot be read, the installer tries an older version of that app.
+- An incomplete `-DownloadOnly` run now tells you to run the download again. Before, it suggested an offline install, which the installer then rejected.
 - A run of just under a minute is no longer reported as "60s".
 
 ## [1.1.1] - 2026-12-15
