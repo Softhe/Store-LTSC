@@ -112,6 +112,8 @@ function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadO
     $global:ReviewDownloads = 0
     $invocation = @{ Params = @{ WorkDir=$WorkDir; LogDir=(Join-Path $testRoot 'Logs'); Source=$Source; DownloadDir=''; DownloadTimeoutSeconds=1; KeepDownloads=$false; NoProvision=$true; SkipWinget=$false }; Bound=@{}; ScriptPath=$null; ScriptText='' }
     $invocation.Params.DownloadOnly = [bool]$DownloadOnly
+    # Download-only keeps its folder, so use one that the cleanup of $testRoot removes.
+    if ($DownloadOnly) { $invocation.Params.DownloadDir = Join-Path $testRoot 'Downloads' }
     $invocation.Params.SkipWinget = [bool]$SkipWinget
     $invocation.Params.CollectLogs = [bool]$CollectLogs
     if ($global:ReviewSystem) { $invocation.Params.NoProvision = $false }
