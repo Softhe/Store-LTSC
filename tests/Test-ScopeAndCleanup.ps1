@@ -26,7 +26,7 @@ foreach ($options in @(@('-DownloadDir','-DownloadOnly'), @('-LogDir','-CollectL
     Assert-True (-not (Get-Command Invoke-StoreLtsc -ErrorAction SilentlyContinue)) 'Entry function leaked into caller scope.'
     # A quoted folder ending in a backslash ("D:\Store Pkgs\") reaches the script with a quote and the options after
     # it. Reject it with a hint instead of running without those options.
-    $quoteOutput = & ([scriptblock]::Create($installerText)) -WorkDir 'D:\Store Pkgs" -DownloadOnly' -SkipWinget 6>&1 | Out-String
+    $quoteOutput = & ([scriptblock]::Create($installerText)) -WorkDir 'D:\Store Pkgs" -DownloadOnly' -SkipWinget 6>&1 | Out-String -Width 1000   # a narrow window would wrap the message
     Assert-True ($LASTEXITCODE -eq 7 -and $quoteOutput -match 'quotation mark' -and $quoteOutput -match 'leave out the last backslash') "A value with a quotation mark must stop with exit 7 and a hint, got $LASTEXITCODE`: $quoteOutput"
     $splat = @{ DownloadOnly = $true; Source = 'Local'; WorkDir = ''; SkipWinget = $false }
     & ([scriptblock]::Create($installerText)) @splat
@@ -134,6 +134,12 @@ $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.e
 $out = & $winPs -NoProfile -NonInteractive -File $installer -DownloadOnly:`$false -Source Local -WorkDir 'C:\store-ltsc-missing-folder' 2>&1 | Out-String
 # Parsed as false, the run goes on to the elevation check (not elevated: exit 1) or the folder check (exit 7).
 Assert-True ($out -notmatch 'Expected a named parameter' -and (($LASTEXITCODE -eq 7 -and $out -match 'WorkDir not found') -or ($LASTEXITCODE -eq 1 -and $out -match 'administrator rights'))) "-DownloadOnly:`$false through -File must parse as false, got: $out"
+# ConstrainedLanguage must give the documented exit code, not a PowerShell error from the first .NET call.
+$env:STORE_LTSC_TEST_FILE = $installer
+$restricted = '$text = Get-Content -LiteralPath $env:STORE_LTSC_TEST_FILE -Raw; $ExecutionContext.SessionState.LanguageMode = "ConstrainedLanguage"; $text | Invoke-Expression; "code=$LASTEXITCODE"'
+try { $out = & $winPs -NoProfile -NonInteractive -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($restricted))) 2>&1 | Out-String }
+finally { Remove-Item Env:STORE_LTSC_TEST_FILE }
+Assert-True ($out -match 'FullLanguage mode is required' -and $out -match 'code=3' -and $out -notmatch 'Cannot invoke method') "ConstrainedLanguage must stop with exit code 3, got: $out"
 # A drive letter this window doesn't have (a mapping made in another window): a plain FAIL, not a .NET exception.
 $freeLetter = [char[]]'QRSTUVWXYJKLMNOP' | Where-Object { -not (Test-Path -LiteralPath "$($_):\") } | Select-Object -First 1
 $out = & $winPs -NoProfile -NonInteractive -File $installer -Source Local -WorkDir "$($freeLetter):\pkgs" 2>&1 | Out-String

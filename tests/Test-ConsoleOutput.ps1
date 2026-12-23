@@ -21,6 +21,11 @@ function Get-ConsoleWidth { 100 }
 $script:Drawn = New-Object System.Collections.Generic.List[string]
 function Write-ConsoleText { param([string]$Text, $Color) if ($Text) { $script:Drawn.Add($Text) } }
 
+foreach ($case in @(@(59.4, '59s'), @(59.7, '1m 00s'), @(119.8, '2m 00s'), @(3725, '62m 05s'))) {
+    $duration = Format-Duration ([TimeSpan]::FromSeconds($case[0]))
+    Assert ($duration -eq $case[1]) "$($case[0]) seconds must read '$($case[1])', got '$duration'."
+}
+
 # 1. Details hidden from the console must not be lost when the log file cannot be written.
 $folder = Join-Path ([IO.Path]::GetTempPath()) ('store-console-test-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $folder

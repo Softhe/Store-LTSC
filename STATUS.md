@@ -1,6 +1,8 @@
 # Project status
 
-Last updated: 2026-12-16. Update this file at each milestone so a new session can pick up from here.
+Last updated: 2026-12-23. Update this file at each milestone so a new session can pick up from here.
+
+PR #16 follow-up on 2026-12-23. Incomplete downloads show retry advice. Unreadable companion metadata allows fallback to the next candidate. Test-Downloads and Test-InstallerFlow passed on Windows PowerShell 5.1 and PowerShell 7. No new VM run.
 
 ## Current release
 
@@ -34,7 +36,7 @@ What 1.1.1 changed is in [CHANGELOG.md](CHANGELOG.md). In short:
 
 ## Pending
 
-- Nothing is planned. Ideas for later releases go here.
+- **1.1.2 (unreleased):** seven bug fixes from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md). Unit tests pass on both engines and a live `-DownloadOnly` passed under a Finnish regional format. VM runs on LTSC 2021 and LTSC 2024 passed on 2026-12-23; the audit lists the results and what they did not cover. Still to do: merge, set the version and date, release.
 
 ## Where things are
 

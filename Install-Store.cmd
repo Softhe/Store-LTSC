@@ -9,7 +9,9 @@ if exist "%SystemRoot%\Sysnative\reg.exe" (
 
 set "_ps1=%~dp0install.ps1"
 set "_self=%~f0"
-set "_args=%*"
+rem No quotes around this assignment: they would end at the first quoted option, and an & inside a quoted path such as
+rem "D:\R&D" would then split the line and drop the rest of the options.
+set _args=%*
 
 if not exist "%_ps1%" (
   echo ERROR: Missing "%_ps1%"

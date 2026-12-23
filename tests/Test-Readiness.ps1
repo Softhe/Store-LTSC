@@ -8,7 +8,7 @@ $installerText = Get-Content -LiteralPath $installerPath -Raw
 $tokens = $null; $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($installerText, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-$names = @('Invoke-SystemReadiness', 'Get-DeploymentErrorCode', 'Test-PermanentWebError', 'Invoke-WithRetry', 'Protect-DiagnosticText', 'Test-WingetCommand', 'Format-Brief', 'Format-ErrorText', 'Add-Failure')
+$names = @('Invoke-SystemReadiness', 'Get-DeploymentErrorCode', 'Test-PermanentWebError', 'Test-DiskFullError', 'Invoke-WithRetry', 'Protect-DiagnosticText', 'Test-WingetCommand', 'Format-Brief', 'Format-ErrorText', 'Add-Failure')
 foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
     if ($node.Name -in $names) { . ([scriptblock]::Create($node.Extent.Text)) }
 }
@@ -184,6 +184,16 @@ try {
     # Another account whose profile name starts with this account's (profile C:\Users\Administrator here).
     $text = Protect-DiagnosticText "C:\Users\Administrator Smith\file.appx and C:\Users\Administrator\AppData`r`nLog file  : C:\Users\Administrator Smith"
     Assert ($text -notmatch 'Smith|Administrator' -and $text -match 'C:\\Users\\<user>\\file\.appx and %USERPROFILE%\\AppData' -and $text -match 'Log file  : C:\\Users\\<user>$') "An overlapping profile name must not be cut apart, got: $text"
+    $text = Protect-DiagnosticText 'Entra user S-1-12-1-3141592653-1234567890-987654321-1122334455 and SYSTEM S-1-5-18'
+    Assert ($text -eq 'Entra user <sid> and SYSTEM S-1-5-18') "Microsoft Entra ID account SIDs must be removed and well-known SIDs kept, got: $text"
+    # Under Turkish rules "I" and "i" are different letters, so names must be compared culture-independently.
+    $culture = [Threading.Thread]::CurrentThread.CurrentCulture
+    try {
+        [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+        $env:COMPUTERNAME = 'DESKTOP-IBIZA'; $env:USERNAME = 'irina'
+        $text = Protect-DiagnosticText 'IRINA on desktop-ibiza'
+        Assert ($text -eq '<user> on <computer>') "Names must be removed under a Turkish regional format, got: $text"
+    } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
 } finally { foreach ($kv in $saved.GetEnumerator()) { Set-Item -Path "Env:$($kv.Key)" -Value $kv.Value } }
 Write-Host 'PASS: diagnostics text is redacted, including other accounts in logs and events.'
 

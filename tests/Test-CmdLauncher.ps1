@@ -47,6 +47,7 @@ exit 3
     Assert-True ((Get-LauncherView '') -eq "<-Source><Auto>$noni") "No options must run with -Source Auto, got '$(Get-LauncherView '')'."
     Assert-True ((Get-LauncherView '-SkipWinget -WorkDir ".\my pkgs"') -eq "<-Source><Auto><-SkipWinget><-WorkDir><.\my pkgs>$noni") 'Quoted options must arrive unchanged.'
     Assert-True ((Get-LauncherView '-WorkDir "D:\50%off" -Source Local') -eq "<-WorkDir><D:\50%off><-Source><Local>$noni") 'A percent sign in an option must arrive unchanged.'
+    Assert-True ((Get-LauncherView '-WorkDir "D:\R&D pkgs" -Source Local') -eq "<-WorkDir><D:\R&D pkgs><-Source><Local>$noni") 'An ampersand in a quoted path must arrive unchanged and keep the options after it.'
     Assert-True ((Get-LauncherView '-DownloadOnly:$false') -eq "<-Source><Auto><-DownloadOnly><`$false>$noni") 'A switch value must reach install.ps1, which decides about elevation.'
     Write-Host 'PASS: console launches are non-interactive and preserve options.'
 

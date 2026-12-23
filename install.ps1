@@ -105,6 +105,14 @@
 & {
 param([object[]] $InvocationArguments, [string] $OriginalScriptPath)
 
+# First: ConstrainedLanguage blocks the .NET calls everything below makes, so a later check would never be reached.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    Write-Host 'ERROR: PowerShell FullLanguage mode is required.' -ForegroundColor Red
+    if ($OriginalScriptPath) { exit 3 }
+    $global:LASTEXITCODE = 3
+    return
+}
+
 # Keep parameter binding and all implementation variables out of the caller's scope.
 $OriginalScriptText = '#Requires -Version 5.1' + [Environment]::NewLine + '& {' + [Environment]::NewLine + $MyInvocation.MyCommand.ScriptBlock.ToString() + [Environment]::NewLine + '} $args $PSCommandPath'
 # Release version. The release workflow checks that the pushed tag (v<version>) matches it.
@@ -307,8 +315,10 @@ function Format-Clock {
 
 function Format-Duration {
     param([Parameter(Mandatory)][TimeSpan] $Time)
-    if ($Time.TotalSeconds -lt 60) { return '{0}s' -f [int][Math]::Round($Time.TotalSeconds) }
-    return '{0}m {1:00}s' -f [int][Math]::Floor($Time.TotalMinutes), $Time.Seconds
+    # Round first, so 59.7 seconds becomes "1m 00s" and not "60s".
+    $seconds = [int][Math]::Round($Time.TotalSeconds)
+    if ($seconds -lt 60) { return "${seconds}s" }
+    return '{0}m {1:00}s' -f [int][Math]::Floor($seconds / 60), ($seconds % 60)
 }
 
 function Show-Activity {
@@ -1664,11 +1674,12 @@ function Protect-DiagnosticText {
     # computer recorded in an installer log, whoever they belong to.
     param([AllowNull()][AllowEmptyString()][string] $Text)
     if (-not $Text) { return $Text }
-    $Text = [regex]::Replace($Text, 'S-1-5-21-\d+-\d+-\d+-\d+', '<sid>')
+    # S-1-5-21-...: local and domain accounts. S-1-12-1-...: Microsoft Entra ID accounts.
+    $Text = [regex]::Replace($Text, 'S-1-(?:5-21|12-1)-\d+-\d+-\d+-\d+', '<sid>')
     # Paths first, whole names only. Replacing a name inside a path first would cut it apart: with a profile of
     # C:\Users\Jane, the folder of another account, C:\Users\Jane Smith, would become "%USERPROFILE% Smith" or
     # "\Users\<user> Smith" and keep "Smith" (CodeRabbit review, PR #8).
-    $options = [Text.RegularExpressions.RegexOptions]'IgnoreCase, Multiline'
+    $options = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Multiline'
     # 1. This account's profile path, only where it ends: followed by a backslash, a quote or the end of the line.
     if ($env:USERPROFILE -and $env:USERPROFILE.Length -ge 4) {
         $Text = [regex]::Replace($Text, [regex]::Escape($env:USERPROFILE.TrimEnd('\')) + '(?=\\|[\r\n"''<>|]|$)', '%USERPROFILE%', $options)
@@ -1684,7 +1695,7 @@ function Protect-DiagnosticText {
     # 3. This account's user, computer and domain names elsewhere in the text.
     foreach ($pair in @(@($env:USERNAME, '<user>'), @($env:COMPUTERNAME, '<computer>'), @($env:USERDOMAIN, '<domain>'))) {
         if (-not $pair[0] -or $pair[0].Length -lt 2) { continue }
-        $Text = [regex]::Replace($Text, '(?<![\w-])' + [regex]::Escape($pair[0]) + '(?![\w-])', $pair[1], 'IgnoreCase')
+        $Text = [regex]::Replace($Text, '(?<![\w-])' + [regex]::Escape($pair[0]) + '(?![\w-])', $pair[1], $options)
     }
     # The account and computer an installer log recorded, which may be another user's or another PC's.
     $Text = [regex]::Replace($Text, '(?m)^(\[[^\]\r\n]*\] \[\w+\] User\s*: )[^\r\n(]*?(\s*\(SYSTEM[^\r\n]*)?(\r?)$', '$1<domain>\<user>$2$3')
@@ -1868,9 +1879,19 @@ function Test-PermanentWebError {
     return $false
 }
 
+function Test-DiskFullError {
+    # Windows reports a full disk as ERROR_DISK_FULL (112) or ERROR_HANDLE_DISK_FULL (39).
+    param($Exception)
+    for ($e = $Exception; $e; $e = $e.InnerException) {
+        if (@(0x80070070, 0x80070027) -contains $e.HResult) { return $true }
+    }
+    return $false
+}
+
 function Invoke-WithRetry {
     # Retries timeouts, connection failures and server errors. A permanent HTTP client error fails at once, unless
-    # -RetryAll is given (package downloads: each attempt asks for a fresh download address).
+    # -RetryAll is given (package downloads: each attempt asks for a fresh download address). A full disk always
+    # fails at once, marked like the shortage Assert-DiskSpace reports, so the caller can tell it from a network failure.
     param(
         [Parameter(Mandatory)][scriptblock] $Action,
         [Parameter(Mandatory)][string] $What,
@@ -1880,6 +1901,11 @@ function Invoke-WithRetry {
     for ($i = 1; ; $i++) {
         try { return (& $Action) }
         catch {
+            if (Test-DiskFullError $_.Exception) {
+                $full = New-Object IO.IOException "$What failed: $($_.Exception.Message)", $_.Exception
+                $full.Data['StoreLtscDiskSpace'] = $true
+                throw $full
+            }
             if ($i -ge $Attempts) { throw "$What failed after $Attempts attempts: $($_.Exception.Message)" }
             if (-not $RetryAll -and (Test-PermanentWebError $_.Exception)) { throw "$What failed: $($_.Exception.Message)" }
             Write-Log "$What failed (attempt $i/$Attempts): $($_.Exception.Message); retrying" 'WARN'
@@ -1903,6 +1929,13 @@ function Get-WuCategoryId {
     return [string]$fd.WuCategoryId
 }
 
+function Get-Fe3Timestamp {
+    # The current UTC time (plus -AddMinutes) as an XML dateTime. Invariant culture: otherwise ":" becomes the time
+    # separator of the user's region, and the service answers "14.28.00" (Finnish) with HTTP 500.
+    param([int] $AddMinutes = 0)
+    return [DateTime]::UtcNow.AddMinutes($AddMinutes).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Invoke-Fe3 {
     param(
         [Parameter(Mandatory)][string] $Action,
@@ -1910,7 +1943,6 @@ function Invoke-Fe3 {
         [switch] $Secured
     )
     $to = if ($Secured) { "$script:Fe3Url/secured" } else { $script:Fe3Url }
-    $now = [DateTime]::UtcNow
     $envelope = @"
 <s:Envelope xmlns:a="http://www.w3.org/2005/08/addressing" xmlns:s="http://www.w3.org/2003/05/soap-envelope">
 <s:Header>
@@ -1918,7 +1950,7 @@ function Invoke-Fe3 {
 <a:MessageID>urn:uuid:$([guid]::NewGuid())</a:MessageID>
 <a:To s:mustUnderstand="1">$to</a:To>
 <o:Security s:mustUnderstand="1" xmlns:o="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">
-<Timestamp xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><Created>$($now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))</Created><Expires>$($now.AddMinutes(5).ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))</Expires></Timestamp>
+<Timestamp xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><Created>$(Get-Fe3Timestamp)</Created><Expires>$(Get-Fe3Timestamp -AddMinutes 5)</Expires></Timestamp>
 <wuws:WindowsUpdateTicketsToken wsu:id="ClientMSA" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd" xmlns:wuws="http://schemas.microsoft.com/msus/2014/10/WindowsUpdateAuthorization"><TicketType Name="MSA" Version="1.0" Policy="MBI_SSL"><User /></TicketType></wuws:WindowsUpdateTicketsToken>
 </o:Security>
 </s:Header>
@@ -1943,7 +1975,7 @@ function Get-Fe3DeviceAttributes {
 
 function Get-Fe3Cookie {
     $body = "<GetCookie xmlns=`"$script:WuNs`"><oldCookie></oldCookie><lastChange>2015-10-21T17:01:07.1472913Z</lastChange>" +
-        "<currentTime>$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))</currentTime><protocolVersion>1.40</protocolVersion></GetCookie>"
+        "<currentTime>$(Get-Fe3Timestamp)</currentTime><protocolVersion>1.40</protocolVersion></GetCookie>"
     $xml = Invoke-Fe3 -Action 'GetCookie' -Body $body
     $cookie = $xml.GetElementsByTagName('EncryptedData') | Select-Object -First 1
     if (-not $cookie) { throw 'FE3 GetCookie returned no cookie' }
@@ -2108,6 +2140,9 @@ function Save-PackageDownload {
                 & $OnProgress $received $total
             }
         }
+        # .NET Framework ends the stream without an error when the connection drops. Report it here: verification would
+        # delete the short file, while an error keeps it and the next attempt resumes it.
+        if ($total -ge 0 -and $received -lt $total) { throw "The connection closed after $received of $total bytes" }
         if ($OnProgress) { & $OnProgress $received $total }
     }
     finally {
@@ -2281,7 +2316,6 @@ function Save-OnlinePackages {
     $cookie = Get-Fe3Cookie
 
     $offered = @{}
-    $lookupFailed = @{}
     foreach ($fam in $Families) {
         try {
             Show-Activity -Text 'Microsoft Store catalog' -Fraction ([array]::IndexOf($Families, $fam) / $Families.Count) -Detail "looking up $(Format-AppTitle ($fam -replace '_.*$'))"
@@ -2292,7 +2326,6 @@ function Save-OnlinePackages {
         }
         catch {
             if ($fam -eq $script:StoreFamily) { throw }
-            $lookupFailed[$fam] = $true
             Write-Log "Online lookup failed for ${fam}: $($_.Exception.Message)" 'WARN'
         }
     }
@@ -2355,9 +2388,27 @@ function Save-OnlinePackages {
     # machine runs, fall back to the next version the service offers.
     foreach ($fam in $Families) {
         $chosen = $null
+        $problem = "Requested app unavailable: $fam"
         foreach ($p in @(if ($appCandidates.ContainsKey($fam)) { $appCandidates[$fam] })) {
-            $file = Save-OnlinePackage -Package $p -Destination $Destination -DeviceAttributes $attrs
-            $meta = Get-PackageMetadata -Path $file.FullName -OsArch $OsArch -Build $Build -Revision $Revision
+            try {
+                $file = Save-OnlinePackage -Package $p -Destination $Destination -DeviceAttributes $attrs
+            }
+            catch {
+                # Like a failed lookup, a companion app that cannot be downloaded must not keep the Store from installing.
+                if ($fam -eq $script:StoreFamily -or $_.Exception.Data.Contains('StoreLtscDiskSpace')) { throw }
+                Write-Log "Download failed for ${fam}: $($_.Exception.Message)" 'WARN'
+                $problem = "Requested app could not be downloaded: $fam"
+                break
+            }
+            try {
+                $meta = Get-PackageMetadata -Path $file.FullName -OsArch $OsArch -Build $Build -Revision $Revision
+            }
+            catch {
+                if ($fam -eq $script:StoreFamily -or $_.Exception.Data.Contains('StoreLtscDiskSpace') -or (Test-DiskFullError $_.Exception)) { throw }
+                Write-Log "Cannot read package metadata for $($p.Moniker): $($_.Exception.Message)" 'WARN'
+                $problem = "Could not read package metadata for requested app: $fam"
+                continue
+            }
             if ($meta.Supported -and (Get-ArchRank -Arch $meta.Arch -OsArch $OsArch -Build $Build) -gt 0) {
                 $chosen = [pscustomobject]@{ Package = $p; File = $file; Metadata = $meta }
                 break
@@ -2368,8 +2419,8 @@ function Save-OnlinePackages {
         if (-not $chosen) {
             if ($fam -eq $script:StoreFamily) { throw "The Store service offers no Microsoft Store version that supports Windows build $Build.$Revision on $OsArch" }
             $missing.Add($fam)
-            Add-Failure "Requested app unavailable: $fam"
-            Write-Log "Requested app unavailable: $fam. This run is incomplete." 'WARN'
+            Add-Failure $problem
+            Write-Log "$problem. This run is incomplete." 'WARN'
             continue
         }
         $MetadataCache[$chosen.File.FullName] = @{ Length = $chosen.File.Length; Modified = $chosen.File.LastWriteTimeUtc; Identity = $chosen.Metadata }
@@ -2448,11 +2499,6 @@ function Save-OnlinePackages {
 # endregion
 
 try {
-    # Pre-flight (language mode first: the checks below need .NET method calls that ConstrainedLanguage blocks)
-    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
-        Write-Host 'ERROR: PowerShell FullLanguage mode is required.' -ForegroundColor Red
-        return 3
-    }
     Initialize-Console
 
     # -DownloadOnly installs nothing, so it needs neither admin rights nor a supported build.
@@ -2696,8 +2742,11 @@ try {
 
         if ($DownloadOnly) {
             Write-Log "Downloaded $($all.Count) package(s) to $pkgDir" -Quiet
+            if ($script:FailCount -gt 0) {
+                $hint = "Folder: $pkgDir`n  Run the download again before installing offline. See the log for details."
+                return (Complete-Run 5 'Download set is incomplete' $hint)
+            }
             $hint = "Folder: $pkgDir`n  Install later with: -Source Local -WorkDir `"$pkgDir`""
-            if ($script:FailCount -gt 0) { return (Complete-Run 5 'Download set is incomplete' $hint) }
             return (Complete-Run 0 'Packages downloaded' $hint)
         }
     }
