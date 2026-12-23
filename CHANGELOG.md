@@ -16,7 +16,7 @@ irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.2/install.ps1 | iex
 - If a companion app cannot be downloaded, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8. A full disk still stops the run. If you automate installs, check for exit code 5 as well.
 - In a PowerShell session that is not in FullLanguage mode, the script now stops with exit code 3 and a clear message. Before, it failed with a PowerShell error and did not set that exit code.
 - `-CollectLogs` also removes the SIDs of Microsoft Entra ID accounts, and removes user and computer names whatever the regional format. With the Turkish format, names that differed only in upper and lower case could stay in the zip.
-- If the package of a companion app cannot be read, the installer tries an older version of that app.
+- If the downloaded package of a companion app cannot be read, the installer downloads an older version of that app instead. An unreadable package in an offline folder still stops the run with exit code 4.
 - An incomplete `-DownloadOnly` run now tells you to run the download again. Before, it suggested an offline install, which the installer then rejected.
 - A run of just under a minute is no longer reported as "60s".
 
