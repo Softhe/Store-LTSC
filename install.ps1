@@ -2392,7 +2392,6 @@ function Save-OnlinePackages {
         foreach ($p in @(if ($appCandidates.ContainsKey($fam)) { $appCandidates[$fam] })) {
             try {
                 $file = Save-OnlinePackage -Package $p -Destination $Destination -DeviceAttributes $attrs
-                $meta = Get-PackageMetadata -Path $file.FullName -OsArch $OsArch -Build $Build -Revision $Revision
             }
             catch {
                 # Like a failed lookup, a companion app that cannot be downloaded must not keep the Store from installing.
@@ -2400,6 +2399,15 @@ function Save-OnlinePackages {
                 Write-Log "Download failed for ${fam}: $($_.Exception.Message)" 'WARN'
                 $problem = "Requested app could not be downloaded: $fam"
                 break
+            }
+            try {
+                $meta = Get-PackageMetadata -Path $file.FullName -OsArch $OsArch -Build $Build -Revision $Revision
+            }
+            catch {
+                if ($fam -eq $script:StoreFamily -or $_.Exception.Data.Contains('StoreLtscDiskSpace') -or (Test-DiskFullError $_.Exception)) { throw }
+                Write-Log "Cannot read package metadata for $($p.Moniker): $($_.Exception.Message)" 'WARN'
+                $problem = "Could not read package metadata for requested app: $fam"
+                continue
             }
             if ($meta.Supported -and (Get-ArchRank -Arch $meta.Arch -OsArch $OsArch -Build $Build) -gt 0) {
                 $chosen = [pscustomobject]@{ Package = $p; File = $file; Metadata = $meta }
@@ -2734,8 +2742,11 @@ try {
 
         if ($DownloadOnly) {
             Write-Log "Downloaded $($all.Count) package(s) to $pkgDir" -Quiet
+            if ($script:FailCount -gt 0) {
+                $hint = "Folder: $pkgDir`n  Run the download again before installing offline. See the log for details."
+                return (Complete-Run 5 'Download set is incomplete' $hint)
+            }
             $hint = "Folder: $pkgDir`n  Install later with: -Source Local -WorkDir `"$pkgDir`""
-            if ($script:FailCount -gt 0) { return (Complete-Run 5 'Download set is incomplete' $hint) }
             return (Complete-Run 0 'Packages downloaded' $hint)
         }
     }

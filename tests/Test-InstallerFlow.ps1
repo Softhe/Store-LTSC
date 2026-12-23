@@ -19,6 +19,7 @@ function Save-Diagnostics { $global:ReviewDiagnostics++; return 0 }
 function Save-OnlinePackages {
     param($MetadataCache)
     $global:ReviewDownloads++
+    if ($global:ReviewIncomplete) { Add-Failure 'Missing companion' }
     if (-not $global:ReviewOnlineFixture) { throw 'offline (test)' }
     $file = Get-Item -LiteralPath $global:ReviewOnlineFixture
     $identity = Get-PackageMetadata $file.FullName x64 26100
@@ -122,6 +123,7 @@ $global:ReviewServiceSession = $false
 $global:ReviewDenyRegistration = $false
 $global:ReviewFailedApps = @()
 $global:ReviewOnlineFixture = ''
+$global:ReviewIncomplete = $false
 $global:ReviewStaleCache = $false
 $global:ReviewManifestError = ''
 $global:ReviewUnregistered = @()
@@ -217,6 +219,11 @@ try {
     if ($code -ne 0 -or $global:ReviewDownloads -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Auto with store-packages.json must install the folder, got $code / $global:ReviewDownloads download(s) / $global:ReviewInstallCalls install(s)" }
     if ($global:ReviewReads -ne @(Get-ChildItem -LiteralPath $testRoot -Filter '*.appx').Count) { throw 'Auto must read each archive once.' }
     $global:ReviewOnlineFixture = (Get-ChildItem -LiteralPath $testRoot -Filter 'Microsoft.WindowsStore_1*.appx' | Select-Object -First 1).FullName
+    $global:ReviewIncomplete = $true
+    $code = Invoke-Flow -Source Online -DownloadOnly
+    if ($code -ne 5 -or $global:ReviewOutput -match 'Install later with' -or -not ($global:ReviewOutput -match 'Run the download again')) { throw "Incomplete download advice: $code / $global:ReviewOutput" }
+    $global:ReviewIncomplete = $false
+    if ((Invoke-Flow -Source Online -DownloadOnly) -ne 0 -or -not ($global:ReviewOutput -match 'Install later with')) { throw 'Complete downloads must show offline installation instructions.' }
     $code = Invoke-Flow -Source Online
     if ($code -ne 0 -or $global:ReviewReads -ne 1 -or $global:ReviewInstallCalls -ne 1) { throw 'Online metadata should be reused.' }
     $global:ReviewStaleCache = $true
@@ -262,5 +269,5 @@ try {
     Remove-Variable -Name ReviewSystem, ReviewServiceSession, ReviewDenyRegistration, ReviewItems, ReviewFailedApps, ReviewOutput -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewReads, ReviewOnlineFixture, ReviewStaleCache, ReviewUnblocked, ReviewManifestError -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewDiagnostics -Scope Global -ErrorAction SilentlyContinue
-    Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads, ReviewIncomplete -Scope Global -ErrorAction SilentlyContinue
 }

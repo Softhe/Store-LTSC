@@ -2,6 +2,8 @@
 
 Last updated: 2026-12-23. Update this file at each milestone so a new session can pick up from here.
 
+PR #16 follow-up on 2026-12-23. Incomplete downloads show retry advice. Unreadable companion metadata allows fallback to the next candidate. Test-Downloads and Test-InstallerFlow passed on Windows PowerShell 5.1 and PowerShell 7. No new VM run.
+
 ## Current release
 
 **v1.1.1**, published 2026-12-15 from `main` at `1020c96` (PR #13 and the release PR #14).

@@ -188,6 +188,30 @@ try {
         Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041 } 'mock Store failure'
     }
     Write-Host 'PASS: a failed companion download does not stop the Store install.'
+    & {
+        function Get-Fe3PackageList {
+            param($CategoryId, $Cookie, $DeviceAttributes)
+            New-Offer sample Store
+            New-Offer used Companion
+            $older = New-Offer nested Companion
+            $older.Identity.Version = [version]'1.0'
+            $older
+        }
+        function Get-PackageMetadata {
+            param($Path, $OsArch, $Build, $Revision)
+            if ([IO.Path]::GetFileName($Path) -in $unreadable) { throw 'mock unreadable manifest' }
+            [pscustomobject]@{ Supported = $true; Arch = 'x64'; Dependencies = @() }
+        }
+        $script:FailCount = 0; $script:Failures.Clear()
+        $unreadable = @('used.appx')
+        $result = @(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041)
+        if ($script:FailCount -or ($result.Name -join ',') -ne 'sample.appx,nested.appx') { throw 'Unreadable companion metadata must allow an older candidate.' }
+        $unreadable += 'nested.appx'
+        $null = @(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041)
+        if ($script:FailCount -ne 1 -or $script:Failures[0] -notmatch 'metadata.*Companion') { throw 'Report unreadable companion metadata once.' }
+        $unreadable += 'sample.appx'
+        Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 } 'mock unreadable manifest'
+    }
     # A disk that fills up during a companion download stops the run at once. Other write errors are retried.
     & {
         function Start-Sleep { param($Seconds) }
