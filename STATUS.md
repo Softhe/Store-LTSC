@@ -2,20 +2,17 @@
 
 Last updated: 2026-12-23. Update this file at each milestone so a new session can pick up from here.
 
-PR #16 follow-up on 2026-12-23. Incomplete downloads show retry advice. Unreadable companion metadata allows fallback to the next candidate. Test-Downloads and Test-InstallerFlow passed on Windows PowerShell 5.1 and PowerShell 7. No new VM run.
-
 ## Current release
 
-**v1.1.1**, published 2026-12-15 from `main` at `1020c96` (PR #13 and the release PR #14).
-Assets: `install.ps1`, `Install-Store.cmd` and `SHA256SUMS.txt`. The downloaded assets match `SHA256SUMS.txt` and the raw files at the `v1.1.1` tag.
+**v1.1.2**, published 2026-12-23 from `main` at `19afbca` (PR #16 and the release PR #17).
+Assets: `install.ps1`, `Install-Store.cmd` and `SHA256SUMS.txt`. The downloaded assets match `SHA256SUMS.txt` and the raw files at the `v1.1.2` tag.
 
-What 1.1.1 changed is in [CHANGELOG.md](CHANGELOG.md). In short:
+It fixes the bugs from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md) and three problems found while reviewing PR #16. The full list is in [CHANGELOG.md](CHANGELOG.md). In short:
 
-- In session 0 (SSH, WinRM, services, scheduled tasks without a desktop), the script stops at the first per-user registration that Windows denies with 0x80070005, and explains how to recover. It doesn't block session 0 outright, because session 0 works on LTSC 2021.
-- When winget can't start in session 0 (Win32 error 1920), the script prints a warning and repeats it as a reminder in the final summary.
-- The script warns when an offline folder was built for a different Windows build.
-- The summary counts failed apps correctly ("1 of 4").
-- The deployment wait loop wakes as soon as Windows finishes, instead of after a fixed 120 ms sleep.
+- Online downloads work with regional formats such as Finnish.
+- `Install-Store.cmd` accepts an `&` in a quoted folder.
+- A companion app that cannot be downloaded no longer stops the Store install. The run ends with exit code 5 instead of 8.
+- A full disk stops the run with exit code 8.
 
 ## Verified
 
@@ -25,6 +22,9 @@ What 1.1.1 changed is in [CHANGELOG.md](CHANGELOG.md). In short:
 | LTSC 2024 VM (build 26100) | 8 of 8 scenarios passed, including recovery after a partial SSH failure, and a SYSTEM install followed by user sign-in. |
 | LTSC 2021 VM (build 19044) | Session 0 install works. The winget 1920 warning, the offline build warning and the rejection of a tampered package (exit 4) all behave as expected. |
 | Release workflow | Run 49572206401 passed (tests on both engines, then publish). |
+| 1.1.2 on LTSC 2021 and LTSC 2024 VMs | Pass (2026-12-23), run on the first commit of PR #16 (`a51a5cf`). Later commits changed download error handling and messages, and are covered by unit tests only. The audit lists the results and what they did not cover. |
+| Published v1.1.2 | Downloaded from the release, hashes matched. `-DownloadOnly` for build 19044 under a Finnish regional format ended with exit code 0. The published file has not been installed in a VM. |
+| Release workflow for v1.1.2 | Run 51396617186 passed. |
 | Published v1.1.1 on a clean LTSC 2021 VM | Pass (2026-12-16). Downloaded from the release, hash matched `SHA256SUMS.txt`, exit code 0, all 10 packages installed and provisioned. The only warning was the expected session 0 winget one. Run over SSH while other VMs shared the host, so its 184 s is not comparable with the timings below. Not covered: winget and the Store window from a signed-in desktop. |
 
 ## Decisions
@@ -36,7 +36,7 @@ What 1.1.1 changed is in [CHANGELOG.md](CHANGELOG.md). In short:
 
 ## Pending
 
-- **1.1.2 (unreleased):** seven bug fixes from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md). Unit tests pass on both engines and a live `-DownloadOnly` passed under a Finnish regional format. VM runs on LTSC 2021 and LTSC 2024 passed on 2026-12-23; the audit lists the results and what they did not cover. Still to do: merge, set the version and date, release.
+- Nothing is planned. Ideas for later releases go here.
 
 ## Where things are
 
