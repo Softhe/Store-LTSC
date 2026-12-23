@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $tokens = $null; $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\install.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePackages', 'Test-PackageFile', 'Save-PackageDownload', 'Save-OnlinePackage', 'Add-Failure', 'Get-PublisherId', 'Assert-DiskSpace', 'Get-FreeBytes')) {
+foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePackages', 'Test-PackageFile', 'Save-PackageDownload', 'Save-OnlinePackage', 'Add-Failure', 'Get-PublisherId', 'Assert-DiskSpace', 'Get-FreeBytes', 'Get-Fe3Timestamp')) {
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -87,8 +87,40 @@ try {
         Save-PackageDownload -Url $url -Path $partial -TimeoutSeconds 30
         if ($requests[-1] -ne 300000) { throw "A partial file must be resumed from its length, requested from $($requests[-1])" }
         if ((Get-FileHash $partial).Hash -ne (Get-FileHash $full).Hash) { throw 'Resumed file differs from the served content' }
+        # A connection that drops early is an error, and the bytes received stay on disk for the next attempt to resume.
+        $dropper = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+        $dropper.Start()
+        $dropShell = [powershell]::Create().AddScript({
+            param($listener, $bytes)
+            $client = $listener.AcceptTcpClient()
+            $stream = $client.GetStream(); $reader = New-Object IO.StreamReader($stream)
+            while ($reader.ReadLine()) { }
+            $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
+            $stream.Write($head, 0, $head.Length); $stream.Write($bytes, 0, 300000); $stream.Flush(); $client.Close()
+        }).AddArgument($dropper).AddArgument($payload)
+        $null = $dropShell.BeginInvoke()
+        try {
+            $dropped = Join-Path $folder 'dropped.part'
+            Assert-Throws { Save-PackageDownload -Url "http://127.0.0.1:$($dropper.LocalEndpoint.Port)/package" -Path $dropped -TimeoutSeconds 30 } '^(?!Expected rejection was absent)'
+        } finally { $dropper.Stop(); $dropShell.Dispose() }
+        $kept = (Get-Item -LiteralPath $dropped).Length
+        if ($kept -le 0 -or $kept -ge $payload.Length) { throw "A dropped connection must leave a partial file, got $kept bytes" }
+        Save-PackageDownload -Url $url -Path $dropped -TimeoutSeconds 30
+        if ($requests[-1] -ne $kept -or (Get-FileHash $dropped).Hash -ne (Get-FileHash $full).Hash) { throw 'A dropped download must resume from the bytes it kept' }
     } finally { $server.Stop(); $serverShell.Dispose() }
-    Write-Host 'PASS: download reports progress and resumes a partial file.'
+    Write-Host 'PASS: download reports progress and resumes a partial file, also after a dropped connection.'
+    # The delivery service rejects a time without colons, which is how a Finnish regional format writes it.
+    $culture = [Threading.Thread]::CurrentThread.CurrentCulture
+    try {
+        foreach ($name in 'fi-FI', 'th-TH', 'ar-SA', 'en-US') {
+            [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($name)
+            $stamp = Get-Fe3Timestamp -AddMinutes 5
+            if ($stamp -notmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$') { throw "Request time is not an XML dateTime under $name`: $stamp" }
+            $minutes = ([Xml.XmlConvert]::ToDateTime($stamp, [Xml.XmlDateTimeSerializationMode]::Utc) - [DateTime]::UtcNow).TotalMinutes
+            if ($minutes -lt 4 -or $minutes -gt 5.1) { throw "Request time is wrong under $name`: $stamp" }
+        }
+    } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
+    Write-Host 'PASS: request times do not depend on the regional format.'
     function Initialize-Network { }
     function Test-Clock { }
     function Get-Fe3DeviceAttributes { param($OsArch, $Build) 'test' }
@@ -139,6 +171,23 @@ try {
     $null = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 -RequireComplete)
     if ($script:FailCount -ne 1 -or $script:Failures[0] -notmatch 'Framework not offered: Fw\.Nested') { throw 'A download-only run must fail when a declared framework is not offered.' }
     Write-Host 'PASS: a declared framework the service does not offer fails a download-only run and is recorded in the manifest.'
+    # A companion app that cannot be downloaded is a partial failure; the Store itself, or a full disk, stops the run.
+    & {
+        function Get-WuCategoryId { param($PackageFamilyName) $PackageFamilyName }
+        function Get-Fe3PackageList { param($CategoryId, $Cookie, $DeviceAttributes) if ($CategoryId -eq 'Store') { New-Offer sample Store } else { New-Offer companion Companion } }
+        $download = ${function:Save-OnlinePackage}
+        function Save-OnlinePackage { param($Package, $Destination, $DeviceAttributes) if ($Package.Moniker -eq $script:BrokenDownload) { throw $script:DownloadError }; & $download @PSBoundParameters }
+        $script:BrokenDownload = 'companion'; $script:DownloadError = New-Object InvalidOperationException 'mock download failure'
+        $script:FailCount = 0; $script:Failures.Clear()
+        $result = @(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041)
+        $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($result[0].Name -ne 'sample.appx' -or $script:FailCount -ne 1 -or $script:Failures[0] -notmatch 'could not be downloaded: Companion' -or @($saved.MissingFamilies) -notcontains 'Companion') { throw 'A companion download failure must keep the Store and be recorded once.' }
+        $script:DownloadError.Data['StoreLtscDiskSpace'] = $true
+        Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041 } 'mock download failure'
+        $script:BrokenDownload = 'sample'; $script:DownloadError = New-Object InvalidOperationException 'mock Store failure'
+        Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041 } 'mock Store failure'
+    }
+    Write-Host 'PASS: a failed companion download does not stop the Store install.'
     $script:Unsupported = @('used.appx'); $script:FailCount = 0; $script:Failures.Clear()
     $result = @(Save-OnlinePackages -Destination $folder -Families @('Store') -OsArch x64 -Build 19041 -RequireComplete)
     $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json

@@ -6,6 +6,18 @@ Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `inst
 irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.1/install.ps1 | iex
 ```
 
+## [1.1.2] - Unreleased
+
+### Fixed
+
+- Online downloads work on PCs whose regional format does not separate the time with colons, such as Finnish. Before, every request to Microsoft's delivery service failed with HTTP 500 and the run ended with exit code 8.
+- `Install-Store.cmd` accepts an `&` in a quoted folder, such as `-WorkDir "D:\R&D" -Source Local`. Before, the folder and every option after it were lost, and the run stopped with exit code 7.
+- A download whose connection closes early resumes where it stopped. Before, the partial file was discarded and the download started again.
+- If a companion app cannot be downloaded, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8.
+- In a PowerShell session that is not in FullLanguage mode, the script now stops with exit code 3 and a clear message. Before, it failed with a PowerShell error and did not set that exit code.
+- `-CollectLogs` also removes the SIDs of Microsoft Entra ID accounts, and removes user and computer names whatever the regional format. With the Turkish format, names that differed only in upper and lower case could stay in the zip.
+- A run of just under a minute is no longer reported as "60s".
+
 ## [1.1.1] - 2026-12-15
 
 ### Fixed

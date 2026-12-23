@@ -247,10 +247,10 @@ It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windo
 | 2 | The Windows build is below 19041. |
 | 3 | PowerShell is not in FullLanguage mode. |
 | 4 | A required package or dependency is missing, incompatible or invalid. |
-| 5 | Microsoft Store installed, but another step failed. A requested app was unavailable, an install or provisioning step failed, verification could not confirm a companion app or a dependency for new users, or winget did not start. In download-only mode, the download set is incomplete. |
+| 5 | Microsoft Store installed, but another step failed. A requested companion app was unavailable or could not be downloaded, an install or provisioning step failed, verification could not confirm a companion app or a dependency for new users, or winget did not start. In download-only mode, the download set is incomplete. |
 | 6 | Microsoft Store failed to install or provision, or Windows did not register it for the current user. This also covers a session 0 denial during framework deployment before the Store could be checked. |
 | 7 | A fatal error, an unknown option or an invalid setting stopped the run. |
-| 8 | A package lookup, download or verification failed, or a drive lacks the free space the packages need. The script checks the space before it downloads anything. |
+| 8 | The lookup, download or verification of Microsoft Store or a framework failed, or a drive lacks the free space the packages need. The script checks the space before it downloads anything. |
 | 9 | AppX Deployment Service or State Repository Service is disabled or missing, so Windows cannot install apps. `-FixServices` sets a disabled service to Manual. If the output asks you to restart Windows, restart, then run the installer again. |
 
 In session 0 (for example over SSH), Windows may deny the first user registration with `0x80070005`. If this happens, deployment stops. Run the installer again from an elevated desktop session. If the winget alias is inaccessible in session 0 (Win32 error 1920), the installer warns that launch is unverified. Run `winget --version` after signing in.
