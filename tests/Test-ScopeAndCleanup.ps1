@@ -15,6 +15,19 @@ foreach ($options in @(@('-DownloadDir','-DownloadOnly'), @('-LogDir','-CollectL
     Assert-True ($LASTEXITCODE -eq 7) 'Malformed options must stop before installer entry.'
 }
 
+# Wrappers forward their own switch, as -Switch:$Switch or @PSBoundParameters. Both arrive as a switch value.
+$capture = $installerText.Remove($entry.Extent.StartOffset, $entry.Extent.Text.Length).Insert($entry.Extent.StartOffset, 'function Invoke-StoreLtsc { $global:ReviewForwarded = $args -join " " }')
+$capture = [scriptblock]::Create($capture)
+function Invoke-Wrapper { param([switch]$SkipWinget, [switch]$DownloadOnly) & $capture -SkipWinget:$SkipWinget -DownloadOnly:$DownloadOnly }
+function Invoke-SplatWrapper { param([switch]$SkipWinget, [switch]$DownloadOnly) & $capture @PSBoundParameters }
+try {
+    foreach ($wrapper in 'Invoke-Wrapper', 'Invoke-SplatWrapper') {
+        $global:LASTEXITCODE = 0; $global:ReviewForwarded = $null
+        & $wrapper -SkipWinget -DownloadOnly:$false
+        Assert-True ($LASTEXITCODE -eq 0 -and $global:ReviewForwarded -match '-SkipWinget:? True' -and $global:ReviewForwarded -match '-DownloadOnly:? False') "$wrapper must forward switch values, got $LASTEXITCODE / $global:ReviewForwarded"
+    }
+} finally { Remove-Variable ReviewForwarded -Scope Global -ErrorAction SilentlyContinue }
+
 # This combination exits before OS, elevation, logging, networking, or package operations.
 & {
     $WorkDir = 'original work directory'; $Source = 'original source'; $kv = 'original loop value'

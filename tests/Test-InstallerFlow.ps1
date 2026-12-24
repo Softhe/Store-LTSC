@@ -20,6 +20,7 @@ function Save-OnlinePackages {
     param($MetadataCache)
     $global:ReviewDownloads++
     if ($global:ReviewIncomplete) { Add-Failure 'Missing companion' }
+    $script:PackageNotOffered = [bool]$global:ReviewNotOffered
     if (-not $global:ReviewOnlineFixture) { throw 'offline (test)' }
     $file = Get-Item -LiteralPath $global:ReviewOnlineFixture
     $identity = Get-PackageMetadata $file.FullName x64 26100
@@ -31,10 +32,12 @@ function Save-OnlinePackages {
 function Test-OfflineManifest {
     param($Directory, $OsArch, $Build, $Families)
     if ($global:ReviewManifestError) { throw $global:ReviewManifestError }
+    if ($global:ReviewWingetLeftOut) { $script:WingetLeftOut = $true }
     Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File
 }
 function Test-IsSystemAccount { $global:ReviewSystem }
 function Test-IsServiceSession { [bool]$global:ReviewServiceSession }
+function Get-OtherDesktopUser { $global:ReviewDesktopUser }
 function Get-OsArch { 'x64' }
 function Get-ItemProperty { param($Path) [pscustomobject]@{ CurrentBuildNumber = '26100'; UBR = 0 } }
 function Unblock-File { [CmdletBinding()]param([Parameter(ValueFromPipeline)]$InputObject) process { $global:ReviewUnblocked += $InputObject.Name } }
@@ -45,6 +48,13 @@ function Install-OnePackage {
         $global:ReviewRegistered += $Package.Identity
         $script:Counts.Present++
         return $true
+    }
+    if ($global:ReviewUnprovisioned -contains $Package.Identity.Name) {
+        # Registered for this user, but adding it for new users failed.
+        $global:ReviewRegistered += $Package.Identity
+        $FailedSteps.Provisioning = $true
+        Add-Failure "Provisioning failed: $($Package.Identity.Name)"
+        return $false
     }
     if ($global:ReviewFailedApps -contains $Package.Identity.Name) {
         $FailedSteps.Registration = $true
@@ -124,6 +134,10 @@ $global:ReviewSystem = $false
 $global:ReviewServiceSession = $false
 $global:ReviewDenyRegistration = $false
 $global:ReviewFailedApps = @()
+$global:ReviewUnprovisioned = @()
+$global:ReviewDesktopUser = $null
+$global:ReviewWingetLeftOut = $false
+$global:ReviewNotOffered = $false
 $global:ReviewOnlineFixture = ''
 $global:ReviewIncomplete = $false
 $global:ReviewStaleCache = $false
@@ -132,6 +146,9 @@ $global:ReviewUnregistered = @()
 $global:ReviewDiagnostics = 0
 $global:ReviewElevated = $null   # $null: elevated, as in the other tests (the installer runs under StrictMode)
 try {
+    # A folder without packages is a missing package (4), not an internal error (7).
+    $code = Invoke-Flow
+    if ($code -ne 4 -or -not ($global:ReviewOutput -match 'No Appx, Msix or bundle packages found in')) { throw "An empty local folder expected code4, got $code / $global:ReviewOutput" }
     $null = New-TestPackage Microsoft.WindowsStore
     $code = Invoke-Flow
     if ($code -ne 5 -or $global:ReviewInstallCalls -ne 1) { throw "Store-only local flow expected code5 and one install, got $code / $global:ReviewInstallCalls" }
@@ -151,6 +168,21 @@ try {
     $global:ReviewDenyRegistration = 2
     try { $code = Invoke-Flow } finally { $global:ReviewDenyRegistration = $false }
     if ($code -ne 5 -or -not ($global:ReviewOutput -match '2 not attempted') -or -not ($global:ReviewOutput -match 'Run again from an elevated desktop')) { throw "Companion denial after healthy Store: $code / $global:ReviewOutput" }
+    # A Store that works for this user is installed, even when adding it for new users failed.
+    $global:ReviewUnprovisioned = @('Microsoft.WindowsStore')
+    try {
+        $code = Invoke-Flow
+        if ($code -ne 5 -or -not ($global:ReviewOutput -match 'Microsoft Store is installed, with problems')) { throw "A registered Store with failed provisioning expected code5, got $code / $global:ReviewOutput" }
+        # SYSTEM only provisions, so there the same failure means no Store.
+        $global:ReviewSystem = $true
+        if ((Invoke-Flow) -ne 6) { throw 'SYSTEM must fail when the Store is not provisioned.' }
+    } finally { $global:ReviewUnprovisioned = @(); $global:ReviewSystem = $false }
+    # A standard user who elevated with another account does not have the Store in their own Start menu yet.
+    $global:ReviewDesktopUser = 'kim'
+    try { $code = Invoke-Flow } finally { $global:ReviewDesktopUser = $null }
+    if ($code -ne 0 -or -not ($global:ReviewOutput -match 'kim is signed in to this desktop')) { throw "A different desktop user must be told where the apps went: $code / $global:ReviewOutput" }
+    $log = Get-ChildItem -LiteralPath (Join-Path $testRoot 'Logs') -Filter '*.log' | Select-String -Pattern 'kim' -SimpleMatch
+    if ($log) { throw 'The other account must not be named in the log.' }
     # Relative and implicit -Source Local folders resolve against the PowerShell location, not the process directory.
     Push-Location -LiteralPath (Split-Path -Parent $testRoot)
     try { $code = Invoke-Flow (Split-Path -Leaf $testRoot) } finally { Pop-Location }
@@ -217,6 +249,13 @@ try {
         if ($code -ne 4 -or $global:ReviewInstallCalls -or $global:ReviewUnblocked.Count) { throw "Invalid manifest must stop with 4 for $reason" }
     }
     $global:ReviewManifestError = ''
+    # A folder made with -SkipWinget installs without repeating the option, and winget does not count as missing.
+    $global:ReviewWingetLeftOut = $true
+    try { $code = Invoke-Flow -Source Auto } finally { $global:ReviewWingetLeftOut = $false }
+    if ($code -ne 0 -or $global:ReviewInstallCalls -ne 4 -or -not ($global:ReviewOutput -match 'downloaded with -SkipWinget')) { throw "A folder without winget must install the rest, got $code / $global:ReviewInstallCalls" }
+    # -WorkDir without -Source downloads. Say that the folder already has packages, also when an offline PC cannot.
+    $code = Invoke-Flow -Source Online
+    if ($code -ne 8 -or @($global:ReviewOutput -match '-Source Local -WorkDir').Count -lt 2) { throw "Ignoring a prepared folder must be explained: $code / $global:ReviewOutput" }
     try { $code = Invoke-Flow -Source Auto } finally { Remove-Item -LiteralPath (Join-Path $testRoot 'store-packages.json') }
     if ($code -ne 0 -or $global:ReviewDownloads -ne 0 -or $global:ReviewInstallCalls -ne 5) { throw "Auto with store-packages.json must install the folder, got $code / $global:ReviewDownloads download(s) / $global:ReviewInstallCalls install(s)" }
     if ($global:ReviewReads -ne @(Get-ChildItem -LiteralPath $testRoot -Filter '*.appx').Count) { throw 'Auto must read each archive once.' }
@@ -224,6 +263,10 @@ try {
     $global:ReviewIncomplete = $true
     $code = Invoke-Flow -Source Online -DownloadOnly
     if ($code -ne 5 -or $global:ReviewOutput -match 'Install later with' -or -not ($global:ReviewOutput -match 'Run the download again')) { throw "Incomplete download advice: $code / $global:ReviewOutput" }
+    $global:ReviewNotOffered = $true
+    $code = Invoke-Flow -Source Online -DownloadOnly
+    if ($code -ne 5 -or $global:ReviewOutput -match 'Run the download again' -or -not ($global:ReviewOutput -match 'another download will not complete')) { throw "A package that is not offered needs other advice: $code / $global:ReviewOutput" }
+    $global:ReviewNotOffered = $false
     $global:ReviewIncomplete = $false
     if ((Invoke-Flow -Source Online -DownloadOnly) -ne 0 -or -not ($global:ReviewOutput -match 'Install later with')) { throw 'Complete downloads must show offline installation instructions.' }
     $code = Invoke-Flow -Source Online
@@ -270,6 +313,7 @@ try {
     if ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $resolved -Leaf) -like 'store-flow-test-*') { Remove-Item -LiteralPath $resolved -Recurse -Force }
     Remove-Variable -Name ReviewSystem, ReviewServiceSession, ReviewDenyRegistration, ReviewItems, ReviewFailedApps, ReviewOutput -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewReads, ReviewOnlineFixture, ReviewStaleCache, ReviewUnblocked, ReviewManifestError -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewUnprovisioned, ReviewDesktopUser, ReviewWingetLeftOut, ReviewNotOffered -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewDiagnostics -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads, ReviewIncomplete -Scope Global -ErrorAction SilentlyContinue
 }

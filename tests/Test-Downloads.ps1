@@ -10,6 +10,7 @@ foreach ($name in @('Format-AppTitle', 'Test-OfflineManifest', 'Save-OnlinePacka
 }
 function Write-Log { param($Message, $Level) if ($Level -eq 'WARN') { $script:Warnings += $Message } }
 $script:Warnings = @()
+$script:WingetFamily = 'AppInstaller'; $script:WingetLeftOut = $false
 function Write-Item { param($Status, $Text, $Note) }
 function Show-Activity { param($Text, $Fraction, $Detail) }
 function Clear-LiveLine { }
@@ -33,6 +34,13 @@ try {
     if ($result.Count -ne 1 -or -not ($script:Warnings -match '19041.*19044')) { throw 'Different builds must warn and still verify the package.' }
     Assert-Throws { Test-OfflineManifest -Directory $folder -OsArch arm64 -Build 19041 -Families Store } 'target'
     Assert-Throws { Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19041 -Families Winget } 'does not include'
+    if ($script:WingetLeftOut) { throw 'Only a missing App Installer request means -SkipWinget.' }
+    # A folder downloaded with -SkipWinget does not list App Installer: that is a choice, not an incomplete set.
+    $result = @(Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19041 -Families Store, AppInstaller)
+    if ($result.Count -ne 1 -or -not $script:WingetLeftOut) { throw 'A folder downloaded with -SkipWinget must be accepted.' }
+    $manifest.RequestedFamilies = @('Store', 'AppInstaller'); $manifest.MissingFamilies = @('AppInstaller'); Save-Manifest
+    Assert-Throws { Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19041 -Families Store, AppInstaller } 'missing requested'
+    $manifest.RequestedFamilies = @('Store')
     $manifest.MissingFamilies = @('Winget'); Save-Manifest
     $null = Test-OfflineManifest -Directory $folder -OsArch x64 -Build 19041 -Families Store
     $manifest.MissingFamilies = @('Store'); Save-Manifest
@@ -188,6 +196,47 @@ try {
         Assert-Throws { Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041 } 'mock Store failure'
     }
     Write-Host 'PASS: a failed companion download does not stop the Store install.'
+    # The same for a framework only a companion needs. The Store's own frameworks, and a full disk, still stop the run.
+    & {
+        function Get-WuCategoryId { param($PackageFamilyName) $PackageFamilyName }
+        function Get-Fe3PackageList {
+            param($CategoryId, $Cookie, $DeviceAttributes)
+            if ($CategoryId -eq 'Store') { New-Offer sample Store; New-Offer used Fw.Used -Framework; return }
+            New-Offer companion Companion
+            New-Offer nested Fw.Nested -Framework
+            $older = New-Offer older Fw.Nested -Framework; $older.Identity.Version = [version]'1.0'; $older
+        }
+        $dependencies = @{ sample = 'Fw.Used'; companion = 'Fw.Nested' }
+        function Get-PackageMetadata {
+            param($Path, $OsArch, $Build, $Revision)
+            $leaf = [IO.Path]::GetFileNameWithoutExtension($Path)
+            if ($unreadable -contains $leaf) { throw 'mock unreadable framework' }
+            [pscustomobject]@{ Name = @{ used = 'Fw.Used'; nested = 'Fw.Nested'; older = 'Fw.Nested' }[$leaf]; Version = [version]$(if ($leaf -eq 'older') { '1.0' } else { '2.0' }); Supported = $true; Arch = 'x64'
+                Dependencies = @(if ($dependencies[$leaf]) { [pscustomobject]@{ Name = $dependencies[$leaf]; Publisher = $null; MinVersion = [version]'1.0'; Arch = 'x64' } }) }
+        }
+        function Save-OnlinePackage {
+            param($Package, $Destination, $DeviceAttributes)
+            if ($failing -contains $Package.Moniker) { throw $mockError }
+            $file = Join-Path $Destination ($Package.Moniker + '.appx'); Set-Content -LiteralPath $file -Value 'x'; Get-Item -LiteralPath $file
+        }
+        $run = { param([switch]$Complete) $script:FailCount = 0; $script:Failures.Clear(); (@(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion') -OsArch x64 -Build 19041 -RequireComplete:$Complete) | ForEach-Object Name) -join ',' }
+        $unreadable = @(); $failing = @('nested'); $mockError = New-Object InvalidOperationException 'mock framework failure'
+        $names = & $run
+        if ($names -ne 'sample.appx,companion.appx,used.appx' -or $script:FailCount) { throw "A companion framework failure must keep the Store set and leave the companion to the dependency check, got $names / $script:FailCount" }
+        $names = & $run -Complete
+        $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($script:FailCount -ne 1 -or -not $script:DownloadRetryHelps -or $script:PackageNotOffered -or @($saved.MissingDependencies) -notcontains 'Fw.Nested 1.0 or newer (x64)') { throw 'A download-only run must record the failed framework once.' }
+        $failing = @(); $unreadable = @('nested')
+        if ((& $run -Complete) -ne 'sample.appx,companion.appx,used.appx,older.appx' -or $script:FailCount) { throw 'An unreadable framework must fall back to an older one.' }
+        $unreadable = @('used')
+        Assert-Throws { & $run } 'Microsoft Store needs Fw\.Used.*mock unreadable framework'
+        $unreadable = @(); $failing = @('used')
+        Assert-Throws { & $run } 'mock framework failure'
+        $failing = @('nested'); $mockError.Data['StoreLtscDiskSpace'] = $true
+        Assert-Throws { & $run } 'mock framework failure'
+        Remove-Item -LiteralPath (Join-Path $folder 'companion.appx')
+    }
+    Write-Host 'PASS: a framework that only a companion app needs does not stop the Store install.'
     & {
         function Get-Fe3PackageList {
             param($CategoryId, $Cookie, $DeviceAttributes)

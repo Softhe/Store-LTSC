@@ -37,7 +37,8 @@
 
 .PARAMETER Source
   Online (default) always download from Microsoft.
-  Auto   use local packages if WorkDir contains a Microsoft.WindowsStore package, else download.
+  Auto   use local packages if WorkDir holds a Microsoft.WindowsStore package and the store-packages.json that
+         -DownloadOnly creates, else download.
   Local  only use packages in WorkDir.
 
 .PARAMETER DownloadDir
@@ -47,7 +48,7 @@
 .PARAMETER DownloadOnly
   Download packages for this machine's architecture and exit (no admin rights needed).
   Use it to prepare an offline folder: -DownloadOnly -DownloadDir D:\StorePkgs, then later
-  run with -WorkDir D:\StorePkgs.
+  run with -Source Local -WorkDir D:\StorePkgs.
 
 .PARAMETER KeepDownloads
   Do not delete the default download folder after installing.
@@ -205,6 +206,25 @@ function Test-IsServiceSession {
     return [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0
 }
 
+function Get-OtherDesktopUser {
+    # The user signed in to this desktop, when that is not the account running the installer: a standard user who opened
+    # the administrator window with someone else's password. $null when they match or it cannot be told.
+    try {
+        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        if ($session -eq 0) { return $null }
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $name = $null
+        foreach ($shell in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" -OperationTimeoutSec 15 -ErrorAction Stop)) {
+            $sid = [string](Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid -ErrorAction Stop).Sid
+            if (-not $sid) { continue }
+            if ($sid -eq $me) { return $null }
+            if (-not $name) { $name = [string](Invoke-CimMethod -InputObject $shell -MethodName GetOwner -ErrorAction Stop).User }
+        }
+        return $name
+    }
+    catch { Write-Log "Desktop user check skipped: $(Format-ErrorText $_.Exception.Message)" -Quiet; return $null }
+}
+
 $script:StatusColors = @{ OK = 'Green'; SKIP = 'DarkCyan'; WARN = 'Yellow'; FAIL = 'Red' }
 $script:AppTitles = @{
     'Microsoft.WindowsStore'         = 'Microsoft Store'
@@ -233,6 +253,11 @@ $script:SavedModulePath = $null
 # Store from working. They are repeated under the summary whatever the exit code.
 $script:Advisories = New-Object System.Collections.Generic.List[string]
 $script:WingetLicenseMissing = $false
+# The offline folder was made with -SkipWinget (set by Test-OfflineManifest).
+$script:WingetLeftOut = $false
+# Why a download set is incomplete: another attempt can fix a failed request, not a package Microsoft does not offer.
+$script:DownloadRetryHelps = $false
+$script:PackageNotOffered = $false
 $script:RestartRequired = $false
 # How long verification waits for a registration Windows is still finishing.
 $script:RegistrationGraceSeconds = 20
@@ -1093,6 +1118,7 @@ function Save-WingetLicense {
     }
     catch {
         $script:WingetLicenseMissing = $true
+        $script:DownloadRetryHelps = $true
         Write-Log "App Installer license unavailable: $($_.Exception.Message)" 'WARN' -Console "App Installer license could not be downloaded ($($_.Exception.Message)); winget will report 'No applicable app licenses found'"
         Add-Failure 'App Installer license unavailable: winget will not run'
         return $null
@@ -1668,7 +1694,7 @@ function Test-WingetCommand {
 
 # region Diagnostics bundle (-CollectLogs)
 function Protect-DiagnosticText {
-    # Removes user, computer and domain names and account SIDs, so the bundle can go on a public issue. The collected
+    # Removes user, computer, domain and file server names, email addresses and account SIDs, so the bundle can go on a public issue. The collected
     # logs and events can come from other accounts too (a shared offline folder, another user's install), so besides
     # the collecting account's own names it replaces every profile folder name under \Users\ and the account and
     # computer recorded in an installer log, whoever they belong to.
@@ -1681,17 +1707,24 @@ function Protect-DiagnosticText {
     # "\Users\<user> Smith" and keep "Smith" (CodeRabbit review, PR #8).
     $options = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Multiline'
     # 1. This account's profile path, only where it ends: followed by a backslash, a quote or the end of the line.
+    #    Every path rule accepts "/" too (file:///C:/Users/...) and doubled separators (C:\\Users\\... in JSON).
     if ($env:USERPROFILE -and $env:USERPROFILE.Length -ge 4) {
-        $Text = [regex]::Replace($Text, [regex]::Escape($env:USERPROFILE.TrimEnd('\')) + '(?=\\|[\r\n"''<>|]|$)', '%USERPROFILE%', $options)
+        $own = (@($env:USERPROFILE.TrimEnd('\') -split '\\' | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]{1,2}')
+        $Text = [regex]::Replace($Text, $own + '(?=[\\/]|[\r\n"''<>|]|$)', '%USERPROFILE%', $options)
     }
     # 2. Any other profile folder. Windows' shared profile folders name no one and are kept, but only as a whole folder
     #    name: "Public Smith" is an account. A profile name may contain spaces, so a name at the end of a path, where
     #    nothing marks its end, is replaced up to the end of the line or a quote: that can hide a little of the text
     #    after it, but never leaves part of a name behind.
-    $chars = '[^\\\r\n"''<>|*?:]'
+    $chars = '[^\\/\r\n"''<>|*?:]'
+    $users = '(?<=[\\/]Users[\\/]{1,2})'
     $shared = '(?:Public|Default|Default User|All Users)'
-    $Text = [regex]::Replace($Text, '(?<=\\Users\\)(?!' + $shared + '\\)' + $chars + '+(?=\\)', '<user>', $options)
-    $Text = [regex]::Replace($Text, '(?<=\\Users\\)(?!' + $chars + '*\\)(?!' + $shared + '(?:[\r\n"''<>|]|$))(?!<user>)' + $chars + '+', '<user>', $options)
+    $Text = [regex]::Replace($Text, $users + '(?!' + $shared + '[\\/])' + $chars + '+(?=[\\/])', '<user>', $options)
+    $Text = [regex]::Replace($Text, $users + '(?!' + $chars + '*[\\/])(?!' + $shared + '(?:[\r\n"''<>|]|$))(?!<user>)' + $chars + '+', '<user>', $options)
+    # Names that identify someone without a profile path: email addresses, Entra ID accounts and file servers.
+    $Text = [regex]::Replace($Text, '[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', $options)
+    $Text = [regex]::Replace($Text, '(?<=\bAzureAD\\)[^\s\\/"''<>|:,;()]+', '<user>', $options)
+    $Text = [regex]::Replace($Text, '(?<![\\\w%>]|\b[A-Z]:)\\\\[A-Z0-9][A-Z0-9._-]*(?=\\)', '\\<server>', $options)
     # 3. This account's user, computer and domain names elsewhere in the text.
     foreach ($pair in @(@($env:USERNAME, '<user>'), @($env:COMPUTERNAME, '<computer>'), @($env:USERDOMAIN, '<domain>'))) {
         if (-not $pair[0] -or $pair[0].Length -lt 2) { continue }
@@ -1704,7 +1737,8 @@ function Protect-DiagnosticText {
 }
 
 function Test-Endpoint {
-    # One line about whether an HTTPS host answers: any HTTP status counts as reachable.
+    # One line about whether a host answers: any HTTP status from it counts as reachable. 407 comes from a proxy in
+    # between that refused this account, so the host was not reached.
     param([Parameter(Mandatory)][string] $Uri)
     $response = $null
     try {
@@ -1717,6 +1751,7 @@ function Test-Endpoint {
             if (-not $web -or -not $web.Response) { throw }
             $response = $web.Response
         }
+        if ([int]$response.StatusCode -eq 407) { return 'FAILED: the proxy requires sign-in (HTTP 407)' }
         return "reachable (HTTP $([int]$response.StatusCode))"
     }
     catch { return "FAILED: $(Format-ErrorText $_.Exception.Message)" }
@@ -1750,8 +1785,8 @@ function Save-Diagnostics {
             }
             $offset = Get-ClockOffset
             $info['Clock vs Microsoft'] = if ($null -ne $offset) { '{0:N0} seconds' -f $offset.TotalSeconds } else { 'unknown' }
-            foreach ($host_ in @('https://displaycatalog.mp.microsoft.com/', 'https://fe3.delivery.mp.microsoft.com/', 'https://api.github.com/', 'https://github.com/')) { $info["Network $host_"] = Test-Endpoint $host_ }
-            $info.GetEnumerator() | ForEach-Object { '{0,-40} {1}' -f $_.Key, $_.Value }
+            foreach ($host_ in @('https://displaycatalog.mp.microsoft.com/', 'https://fe3.delivery.mp.microsoft.com/', 'http://tlu.dl.delivery.mp.microsoft.com/', 'https://api.github.com/', 'https://github.com/')) { $info["Network $host_"] = Test-Endpoint $host_ }
+            $info.GetEnumerator() | ForEach-Object { '{0,-52} {1}' -f $_.Key, $_.Value }
         }
         'services.txt'     = {
             foreach ($svc in $script:StoreServices) {
@@ -1800,6 +1835,8 @@ function Save-Diagnostics {
     Write-Host '  Collecting diagnostics for a bug report' -ForegroundColor Cyan
     # One try/finally around everything that writes to the staging folder, so no failure leaves it behind.
     try {
+        # The same proxy sign-in and TLS settings as a download, so the network checks show what the installer would see.
+        Initialize-Network
         foreach ($part in $parts.GetEnumerator()) {
             Show-Activity -Text 'Collecting diagnostics' -Detail $part.Key
             $text = try { (& $part.Value | Out-String -Width 250) } catch { "Unavailable: $(Format-ErrorText $_.Exception.Message)" }
@@ -1835,10 +1872,13 @@ function Save-Diagnostics {
         Write-StatusLine 'FAIL' "Could not save the diagnostics: $(Format-ErrorText $_.Exception.Message)"
         return 7
     }
-    finally { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+    finally {
+        Restore-Network
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Host ''
     Write-Host "  Diagnostics saved: $zip" -ForegroundColor Green
-    Write-Host '  User, computer and domain names are replaced with placeholders. Look through the files, then attach' -ForegroundColor DarkGray
+    Write-Host '  User, computer, domain and server names are replaced with placeholders. Look through the files, then attach' -ForegroundColor DarkGray
     Write-Host '  the zip to an issue: https://github.com/Softhe/Store-LTSC/issues/new/choose' -ForegroundColor DarkGray
     if (-not $elevated) { Write-Host '  Without administrator rights, the all-users and provisioned package lists are missing.' -ForegroundColor Yellow }
     Write-Host ''
@@ -2163,6 +2203,8 @@ function Test-OfflineManifest {
         Write-Log "Offline folder prepared for Windows build $($manifest.Build). This PC runs build $Build. Checking package compatibility with this PC." 'WARN'
     }
     foreach ($family in $Families) {
+        # A folder downloaded with -SkipWinget leaves winget out on purpose: install the rest.
+        if ($family -eq $script:WingetFamily -and @($manifest.RequestedFamilies) -notcontains $family) { $script:WingetLeftOut = $true; continue }
         if (@($manifest.RequestedFamilies) -notcontains $family) { throw "Offline manifest does not include requested app $family" }
         if (@($manifest.MissingFamilies) -contains $family) { throw "Offline package manifest records a missing requested app: $family" }
     }
@@ -2315,6 +2357,9 @@ function Save-OnlinePackages {
     $attrs = Get-Fe3DeviceAttributes -OsArch $OsArch -Build $Build
     $cookie = Get-Fe3Cookie
 
+    $script:DownloadRetryHelps = $false
+    $script:PackageNotOffered = $false
+    $lookupFailed = @{}
     $offered = @{}
     foreach ($fam in $Families) {
         try {
@@ -2326,6 +2371,7 @@ function Save-OnlinePackages {
         }
         catch {
             if ($fam -eq $script:StoreFamily) { throw }
+            $lookupFailed[$fam] = $true
             Write-Log "Online lookup failed for ${fam}: $($_.Exception.Message)" 'WARN'
         }
     }
@@ -2381,14 +2427,15 @@ function Save-OnlinePackages {
     if (Test-Path -LiteralPath $manifestPath) { Remove-Item -LiteralPath $manifestPath -Force }
     $downloaded = New-Object System.Collections.Generic.List[object]
     $hashes = @{}
-    $pendingManifests = New-Object System.Collections.Generic.Queue[object]
+    $chosenApps = New-Object System.Collections.Generic.List[object]
     $missing = New-Object System.Collections.Generic.List[string]
 
     # Apps in the order requested (Microsoft Store first). When the best version needs a newer Windows than this
     # machine runs, fall back to the next version the service offers.
     foreach ($fam in $Families) {
         $chosen = $null
-        $problem = "Requested app unavailable: $fam"
+        $problem = if ($lookupFailed.ContainsKey($fam)) { "Requested app could not be looked up: $fam" } else { "Requested app unavailable: $fam" }
+        $retryHelps = $lookupFailed.ContainsKey($fam)
         foreach ($p in @(if ($appCandidates.ContainsKey($fam)) { $appCandidates[$fam] })) {
             try {
                 $file = Save-OnlinePackage -Package $p -Destination $Destination -DeviceAttributes $attrs
@@ -2398,6 +2445,7 @@ function Save-OnlinePackages {
                 if ($fam -eq $script:StoreFamily -or $_.Exception.Data.Contains('StoreLtscDiskSpace')) { throw }
                 Write-Log "Download failed for ${fam}: $($_.Exception.Message)" 'WARN'
                 $problem = "Requested app could not be downloaded: $fam"
+                $retryHelps = $true
                 break
             }
             try {
@@ -2419,6 +2467,7 @@ function Save-OnlinePackages {
         if (-not $chosen) {
             if ($fam -eq $script:StoreFamily) { throw "The Store service offers no Microsoft Store version that supports Windows build $Build.$Revision on $OsArch" }
             $missing.Add($fam)
+            if ($retryHelps) { $script:DownloadRetryHelps = $true } else { $script:PackageNotOffered = $true }
             Add-Failure $problem
             Write-Log "$problem. This run is incomplete." 'WARN'
             continue
@@ -2426,46 +2475,82 @@ function Save-OnlinePackages {
         $MetadataCache[$chosen.File.FullName] = @{ Length = $chosen.File.Length; Modified = $chosen.File.LastWriteTimeUtc; Identity = $chosen.Metadata }
         $downloaded.Add($chosen.File)
         $hashes[$chosen.File.Name] = $chosen.Package.Sha256
-        $pendingManifests.Enqueue($chosen)
+        $chosenApps.Add($chosen)
     }
 
     # The service offers frameworks for every app version. Download only the frameworks the chosen apps'
     # manifests declare (and what those frameworks declare in turn).
     $neededFw = New-Object System.Collections.Generic.List[object]
-    # Declared frameworks the service does not offer (name, minimum version, architecture). Installing can still work
-    # when the PC already has them; an offline folder (-RequireComplete) is incomplete without them.
+    # Declared frameworks that are not in the set (name, minimum version, architecture), because the service does not
+    # offer them or they failed. Installing can still work when the PC already has them; an offline folder
+    # (-RequireComplete) is incomplete without them.
     $unsatisfied = [ordered]@{}
     $incompatible = @{}
-    while ($pendingManifests.Count -gt 0) {
-        $item = $pendingManifests.Dequeue()
-        foreach ($dep in $item.Metadata.Dependencies) {
-            $expectedFamily = if ($dep.Publisher) { $dep.Name + '_' + (Get-PublisherId $dep.Publisher) } else { $null }
-            $matching = @($fwPkgs | Where-Object { $_.Identity.Name -eq $dep.Name -and (-not $expectedFamily -or $_.Identity.Family -eq $expectedFamily) -and ($_.Identity.Arch -eq 'neutral' -or $_.Identity.Arch -eq $dep.Arch) -and $_.Identity.Version -ge $dep.MinVersion })
-            $satisfied = $false
-            foreach ($fw in $matching) {
-                if ($neededFw.Contains($fw)) { $satisfied = $true; break }
-                if ($incompatible.ContainsKey($fw.Moniker)) { continue }
-                $fwFile = Save-OnlinePackage -Package $fw -Destination $Destination -DeviceAttributes $attrs
-                $meta = Get-PackageMetadata -Path $fwFile.FullName -OsArch $OsArch -Build $Build -Revision $Revision
-                if (-not $meta.Supported -or $meta.Name -ne $dep.Name -or
-                    ($dep.Publisher -and $meta.Publisher -ne $dep.Publisher) -or
-                    $meta.Arch -ne $fw.Identity.Arch -or $meta.Version -ne $fw.Identity.Version) {
-                    Write-Log "Skipping incompatible framework $($fw.Moniker) for $($item.Package.Identity.Name)" 'WARN'
-                    $incompatible[$fw.Moniker] = $true
-                    continue
+    # Frameworks that could not be downloaded or read, by moniker: not tried again for the next app.
+    $broken = @{}
+    # One app at a time, Microsoft Store first. A framework failure in the Store's own chain stops the run. In a
+    # companion's chain it only affects that companion: the dependency check before installing skips the app, unless
+    # the PC already has the framework.
+    foreach ($app in $chosenApps) {
+        $isStore = $app.Package.Identity.Family -eq $script:StoreFamily
+        $pendingManifests = New-Object System.Collections.Generic.Queue[object]
+        $pendingManifests.Enqueue($app)
+        while ($pendingManifests.Count -gt 0) {
+            $item = $pendingManifests.Dequeue()
+            foreach ($dep in $item.Metadata.Dependencies) {
+                $expectedFamily = if ($dep.Publisher) { $dep.Name + '_' + (Get-PublisherId $dep.Publisher) } else { $null }
+                $matching = @($fwPkgs | Where-Object { $_.Identity.Name -eq $dep.Name -and (-not $expectedFamily -or $_.Identity.Family -eq $expectedFamily) -and ($_.Identity.Arch -eq 'neutral' -or $_.Identity.Arch -eq $dep.Arch) -and $_.Identity.Version -ge $dep.MinVersion })
+                $satisfied = $false
+                $failure = $null
+                foreach ($fw in $matching) {
+                    if ($neededFw.Contains($fw)) { $satisfied = $true; break }
+                    if ($incompatible.ContainsKey($fw.Moniker)) { continue }
+                    if ($broken.ContainsKey($fw.Moniker)) { $failure = $broken[$fw.Moniker]; continue }
+                    $downloading = $true
+                    try {
+                        $fwFile = Save-OnlinePackage -Package $fw -Destination $Destination -DeviceAttributes $attrs
+                        $downloading = $false
+                        $meta = Get-PackageMetadata -Path $fwFile.FullName -OsArch $OsArch -Build $Build -Revision $Revision
+                    }
+                    catch {
+                        if ($_.Exception.Data.Contains('StoreLtscDiskSpace') -or (Test-DiskFullError $_.Exception)) { throw }
+                        $failure = $_.Exception.Message
+                        $broken[$fw.Moniker] = $failure
+                        # As for apps: a failed download ends the search, an unreadable package moves on to an older version.
+                        if ($downloading) {
+                            if ($isStore) { throw }
+                            $script:DownloadRetryHelps = $true
+                            Write-Log "Framework download failed for $($app.Package.Identity.Name): $failure" 'WARN'
+                            break
+                        }
+                        Write-Log "Cannot read framework $($fw.Moniker): $failure" 'WARN'
+                        continue
+                    }
+                    if (-not $meta.Supported -or $meta.Name -ne $dep.Name -or
+                        ($dep.Publisher -and $meta.Publisher -ne $dep.Publisher) -or
+                        $meta.Arch -ne $fw.Identity.Arch -or $meta.Version -ne $fw.Identity.Version) {
+                        Write-Log "Skipping incompatible framework $($fw.Moniker) for $($item.Package.Identity.Name)" 'WARN'
+                        $incompatible[$fw.Moniker] = $true
+                        continue
+                    }
+                    $neededFw.Add($fw)
+                    $downloaded.Add($fwFile)
+                    $hashes[$fwFile.Name] = $fw.Sha256
+                    $MetadataCache[$fwFile.FullName] = @{ Length = $fwFile.Length; Modified = $fwFile.LastWriteTimeUtc; Identity = $meta }
+                    $pendingManifests.Enqueue([pscustomobject]@{ Package = $fw; File = $fwFile; Metadata = $meta })
+                    $satisfied = $true
+                    break
                 }
-                $neededFw.Add($fw)
-                $downloaded.Add($fwFile)
-                $hashes[$fwFile.Name] = $fw.Sha256
-                $MetadataCache[$fwFile.FullName] = @{ Length = $fwFile.Length; Modified = $fwFile.LastWriteTimeUtc; Identity = $meta }
-                $pendingManifests.Enqueue([pscustomobject]@{ Package = $fw; File = $fwFile; Metadata = $meta })
-                $satisfied = $true
-                break
-            }
-            if (-not $satisfied) {
+                if ($satisfied) { continue }
                 $key = '{0} {1} or newer ({2})' -f $dep.Name, $dep.MinVersion, $dep.Arch
-                if (-not $unsatisfied.Contains($key)) {
-                    $unsatisfied[$key] = $true
+                if ($failure -and $isStore) { throw "Microsoft Store needs $key, which could not be read: $failure" }
+                if ($unsatisfied.Contains($key)) { continue }
+                $unsatisfied[$key] = $true
+                if ($failure) {
+                    if ($RequireComplete) { Add-Failure "Framework could not be downloaded or read: $key" }
+                }
+                else {
+                    $script:PackageNotOffered = $true
                     Write-Log "The service offers no package for $key, which $($item.Package.Identity.Name) declares" 'WARN' -Quiet:(-not $RequireComplete)
                     if ($RequireComplete) { Add-Failure "Framework not offered: $key" }
                 }
@@ -2627,6 +2712,10 @@ try {
             # Validate before reading or caching any archive metadata. Ignore unlisted files.
             try { $localPkgs = @(Test-OfflineManifest -Directory $WorkDir -OsArch $osArch -Build $build -Families $families) }
             catch { Write-Log "Invalid offline package set: $($_.Exception.Message)" 'ERROR'; return (Complete-Run 4) }
+            if ($script:WingetLeftOut) {
+                $SkipWinget = $true
+                $families = @($families | Where-Object { $_ -ne $script:WingetFamily })
+            }
         }
         elseif ($Source -eq 'Local') {
             $localPkgs = @(Get-ChildItem -LiteralPath $WorkDir -File |
@@ -2698,6 +2787,14 @@ try {
                 else { 'Run the installer again with -FixServices to set the disabled services to Manual.' }
             return (Complete-Run 9 'Windows is not ready for app installation' $fixHint)
         }
+        $desktopUser = if ($script:IsSystem) { $null } else { Get-OtherDesktopUser }
+        if ($desktopUser) {
+            # The other account's name goes to the console only: the log can end up in a public bug report.
+            Write-Item WARN 'Account' 'another user is signed in to this desktop'
+            $script:Advisories.Add("This window runs as $env:USERNAME, but $desktopUser is signed in to this desktop. " + $(
+                if ($script:DoProvision) { "$desktopUser gets the apps at the next sign-in: sign out and in again." }
+                else { "With -NoProvision only $env:USERNAME gets the apps. Run the installer again without it to add them for $desktopUser." }))
+        }
     }
 
     if ($online) {
@@ -2717,6 +2814,12 @@ try {
 
         Write-Section 'Downloading packages from Microsoft'
         $localHint = "The folder $WorkDir has package files but no store-packages.json. To install those files instead, run the installer with -Source Local."
+        if (-not $ignoredLocalStore -and $WorkDir -and -not $DownloadOnly -and $Source -eq 'Online' -and -not $script:BoundParams.ContainsKey('Source') -and
+            (Test-Path -LiteralPath (Join-Path $WorkDir 'store-packages.json') -PathType Leaf)) {
+            # -Source defaults to Online, so a prepared folder alone does not make this an offline install.
+            $ignoredLocalStore = $true
+            $localHint = "The folder $WorkDir has downloaded packages. To install those files instead, run the installer with -Source Local -WorkDir `"$WorkDir`"."
+        }
         if ($ignoredLocalStore) { Write-Log "Not using the local packages: $localHint" -Console $localHint }
         try {
             $all = @(Save-OnlinePackages -Destination $pkgDir -Families $families -OsArch $pkgArch -Build $pkgBuild -Revision $pkgRevision -RequireComplete:$DownloadOnly -MetadataCache $metadataCache)
@@ -2743,7 +2846,9 @@ try {
         if ($DownloadOnly) {
             Write-Log "Downloaded $($all.Count) package(s) to $pkgDir" -Quiet
             if ($script:FailCount -gt 0) {
-                $hint = "Folder: $pkgDir`n  Run the download again before installing offline. See the log for details."
+                $advice = if ($script:PackageNotOffered -and -not $script:DownloadRetryHelps) { 'Microsoft does not offer every package for this Windows version and architecture, so another download will not complete the set.' }
+                    else { 'Run the download again before installing offline.' }
+                $hint = "Folder: $pkgDir`n  $advice See the log for details."
                 return (Complete-Run 5 'Download set is incomplete' $hint)
             }
             $hint = "Folder: $pkgDir`n  Install later with: -Source Local -WorkDir `"$pkgDir`""
@@ -2752,6 +2857,7 @@ try {
     }
     else {
         Write-Section 'Checking local packages'
+        if ($script:WingetLeftOut) { Write-Log 'This folder was downloaded with -SkipWinget, so App Installer (winget) is not installed.' }
         $all = $localPkgs
         if (-not $WorkDir) {
             Write-Log 'No WorkDir for local packages (use -WorkDir).' 'ERROR'
@@ -2760,8 +2866,8 @@ try {
     }
 
     if ($all.Count -eq 0) {
-        Write-Log 'No Appx/Msix/Bundle packages found.' 'ERROR'
-        return (Complete-Run 7)
+        Write-Log "No Appx, Msix or bundle packages found in $WorkDir." 'ERROR'
+        return (Complete-Run 4)
     }
     Write-Log "Found $($all.Count) package file(s)" -Quiet:$online
 
@@ -2898,7 +3004,8 @@ try {
         $appOk = Install-OnePackage -Package $app -FailedSteps $failedSteps
         $attemptedApps.Add($app)
         if (-not $appOk) { $failedApps[$app.Identity.Name] = $failedSteps }
-        if ($app -eq $store) { $storeOk = $appOk }
+        # A Store registered for this user works, even when adding it for new users failed (exit 5). SYSTEM only provisions.
+        if ($app -eq $store) { $storeOk = if ($script:IsSystem) { $appOk } else { -not $failedSteps.ContainsKey('Registration') } }
         if ($script:RegistrationBlocked) {
             $script:Counts.Unattempted = $apps.Count - $attemptedApps.Count
             foreach ($remaining in ($apps | Select-Object -Skip $attemptedApps.Count)) {
@@ -2933,6 +3040,7 @@ try {
         return (Complete-Run $exitCode 'User registration denied in session 0' 'Run again from an elevated desktop session.')
     }
     $hint = if ($script:Counts.Installed -gt 0) { 'Open Microsoft Store from the Start menu. If it does not start, restart Windows and try again.' } else { $null }
+    if ($hint -and $desktopUser) { $hint = $null }   # their Start menu does not have the Store yet; the advisory says what to do
     if (-not $storeOk) { return (Complete-Run 6 'Microsoft Store could not be installed' 'See the log and Event Viewer > Microsoft > Windows > AppXDeployment-Server.') }
     if ($script:FailCount -gt 0) { return (Complete-Run 5 'Microsoft Store is installed, with problems' $hint) }
     return (Complete-Run 0 'Microsoft Store is installed' $hint)
@@ -3026,9 +3134,10 @@ for ($index = 0; $index -lt $InvocationArguments.Count; $index++) {
         }
     }
     elseif ($switchParameters -contains $name) {
-        if ($inlineValue -eq '' -and ($index + 1) -lt $InvocationArguments.Count -and $InvocationArguments[$index + 1] -is [bool]) {
-            # "-Switch:$false" in a script block call, or through pwsh -File, arrives as "-Switch[:]" and a boolean.
-            $forward[$name] = $InvocationArguments[++$index]
+        if ($inlineValue -eq '' -and ($index + 1) -lt $InvocationArguments.Count -and ($InvocationArguments[$index + 1] -is [bool] -or $InvocationArguments[$index + 1] -is [switch])) {
+            # "-Switch:$false" in a script block call, or through pwsh -File, arrives as "-Switch[:]" and a boolean. A
+            # wrapper that forwards its own switch (-Switch:$Switch, or @PSBoundParameters) passes a switch value.
+            $forward[$name] = [bool]$InvocationArguments[++$index]
         }
         elseif ($inlineValue -eq '' -and ($index + 1) -lt $InvocationArguments.Count -and [string]$InvocationArguments[$index + 1] -match '^\$(true|false)$') {
             # powershell.exe -File passes "-Switch:$false" as "-Switch" and the text "$false". Only named options
