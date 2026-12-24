@@ -172,7 +172,7 @@ The script picks packages for the architecture and Windows build of the machine 
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1))) -DownloadOnly -TargetBuild 19044 -TargetArch arm64 -DownloadDir D:\StorePkgs
 ```
 
-Put [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) in `D:\StorePkgs` next to the packages. Keep the `store-packages.json` manifest that the download creates. Copy the folder to the target machine, right-click `Install-Store.cmd` and choose **Run as administrator**.
+Put [install.ps1](install.ps1) and [Install-Store.cmd](Install-Store.cmd) in `D:\StorePkgs` next to the packages. Keep the `store-packages.json` manifest that the download creates. A folder downloaded with `-SkipWinget` installs without winget; you don't need to repeat the option. Copy the folder to the target machine, right-click `Install-Store.cmd` and choose **Run as administrator**.
 
 With the manifest present, the script checks the target architecture, the requested apps, and each file's size, SHA-256 hash and Microsoft signature before it installs anything. Folders without a manifest still work with `-Source Local -WorkDir <folder>`. The script then skips its own hash and signature checks, and Windows performs its usual package validation. `Install-Store.cmd` uses `-Source Auto`, which installs a folder only when it has the manifest. A Store package on its own is often a leftover from another guide, so in that case the script downloads the packages and tells you how to install the folder instead.
 
@@ -225,6 +225,8 @@ The first step of each install checks these settings. Problems that do not stop 
 > [!IMPORTANT]
 > **`-FixServices` may need a restart.** Windows doesn't let administrators change AppX Deployment Service, Client License Service or Delivery Optimization while it runs. The script changes their setting in the registry instead, and Windows applies it at the next restart. If AppX Deployment Service was disabled, the run stops with exit code 9 and asks you to restart Windows, then run the installer again. Each line in the output says whether a change applies now or after a restart.
 
+If you opened the administrator window with another account's password, the script installs the apps for that account and says so in the summary. The user signed in to the desktop gets them at the next sign-in.
+
 After confirming App Installer registration, the script runs `winget --version` and retries once if needed.
 
 ### Reporting a problem
@@ -235,7 +237,7 @@ Run the installer with `-CollectLogs` on the affected PC:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Softhe/Store-LTSC/main/install.ps1))) -CollectLogs
 ```
 
-It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windows version, service states, Store policies, the installed and provisioned Store packages, winget's state, AppX deployment errors from the last 7 days, network checks and the last five installer logs. The zip goes on the desktop, or in the `-LogDir` folder if you give one, or in `%TEMP%\StoreInstall-Logs` when there is no desktop, such as when it runs as SYSTEM. The script prints the full path at the end. User, computer and domain names, other accounts' profile folders and account SIDs are replaced with placeholders. Look through the files, then attach the zip to a [bug report](https://github.com/Softhe/Store-LTSC/issues/new/choose).
+It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windows version, service states, Store policies, the installed and provisioned Store packages, winget's state, AppX deployment errors from the last 7 days, network checks and the last five installer logs. The zip goes on the desktop, or in the `-LogDir` folder if you give one, or in `%TEMP%\StoreInstall-Logs` when there is no desktop, such as when it runs as SYSTEM. The script prints the full path at the end. User, computer, domain and file server names, other accounts' profile folders, email addresses and account SIDs are replaced with placeholders. Look through the files, then attach the zip to a [bug report](https://github.com/Softhe/Store-LTSC/issues/new/choose).
 
 <details>
 <summary><b>Exit codes</b></summary>
@@ -247,10 +249,10 @@ It installs nothing. It saves `Store-LTSC-diagnostics-<date>.zip` with the Windo
 | 2 | The Windows build is below 19041. |
 | 3 | PowerShell is not in FullLanguage mode. |
 | 4 | A required package or dependency is missing, incompatible or invalid. |
-| 5 | Microsoft Store installed, but another step failed. A requested companion app was unavailable or could not be downloaded, an install or provisioning step failed, verification could not confirm a companion app or a dependency for new users, or winget did not start. In download-only mode, the download set is incomplete. |
-| 6 | Microsoft Store failed to install or provision, or Windows did not register it for the current user. This also covers a session 0 denial during framework deployment before the Store could be checked. |
+| 5 | Microsoft Store installed, but another step failed. A requested companion app, or a framework only that app needs, was unavailable or could not be downloaded, Microsoft Store could not be added for new users, an install or provisioning step failed, verification could not confirm a companion app or a dependency for new users, or winget did not start. In download-only mode, the download set is incomplete. |
+| 6 | Microsoft Store failed to install, or Windows did not register it for the current user. When the script runs as SYSTEM, Microsoft Store could not be provisioned. This also covers a session 0 denial during framework deployment before the Store could be checked. |
 | 7 | A fatal error, an unknown option or an invalid setting stopped the run. |
-| 8 | The lookup, download or verification of Microsoft Store or a framework failed, or a drive lacks the free space the packages need. The script checks the space before it downloads anything. |
+| 8 | The lookup, download or verification of Microsoft Store or a framework it needs failed, or a drive lacks the free space the packages need. The script checks the space before it downloads anything. |
 | 9 | AppX Deployment Service or State Repository Service is disabled or missing, so Windows cannot install apps. `-FixServices` sets a disabled service to Manual. If the output asks you to restart Windows, restart, then run the installer again. |
 
 In session 0 (for example over SSH), Windows may deny the first user registration with `0x80070005`. If this happens, deployment stops. Run the installer again from an elevated desktop session. If the winget alias is inaccessible in session 0 (Win32 error 1920), the installer warns that launch is unverified. Run `winget --version` after signing in.

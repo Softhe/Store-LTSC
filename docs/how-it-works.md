@@ -10,7 +10,7 @@ At the start of an online download, the script compares the PC's clock with the 
 
 ## Choosing and downloading packages
 
-Online, the script looks up each app in Microsoft's Store catalog and asks the Store delivery service for its packages. It ranks apps by the service's package rank, then by version and architecture. It reads the chosen apps' manifests and follows their framework dependencies. For each dependency it tries the newest matching framework first, then older compatible versions that meet the minimum requirement. A custom download folder retains verified files for other Windows targets. Only the selected files go into the manifest.
+Online, the script looks up each app in Microsoft's Store catalog and asks the Store delivery service for its packages. It ranks apps by the service's package rank, then by version and architecture. It reads the chosen apps' manifests and follows their framework dependencies. For each dependency it tries the newest matching framework first, then older compatible versions that meet the minimum requirement. A custom download folder retains verified files for other Windows targets. Only the selected files go into the manifest. The frameworks are resolved one app at a time, Microsoft Store first. If a framework cannot be downloaded or read, the run stops only when Microsoft Store needs it. For a companion app, the script continues, and the dependency check before the install skips that app unless the PC already has the framework.
 
 Microsoft's service offers the same packages to every Windows build, so the script reads the minimum Windows version that each app declares. When the newest version of an app does not support the machine, the script tries the next version on offer.
 
