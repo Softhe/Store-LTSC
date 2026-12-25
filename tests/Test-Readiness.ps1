@@ -194,11 +194,50 @@ try {
         $text = Protect-DiagnosticText 'IRINA on desktop-ibiza'
         Assert ($text -eq '<user> on <computer>') "Names must be removed under a Turkish regional format, got: $text"
     } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
+    $env:USERNAME = 'jane'; $env:COMPUTERNAME = 'DESK-42'; $env:USERDOMAIN = 'CONTOSO'; $env:USERPROFILE = 'C:\Users\jane'
+    foreach ($case in @(
+            @('file:///C:/Users/Bob Smith/AppData/x.appx', 'file:///C:/Users/<user>/AppData/x.appx'),
+            @('file:///C:/Users/jane/AppData/x.appx', 'file:///%USERPROFILE%/AppData/x.appx'),
+            @('{"path":"C:\\Users\\Bob Smith\\x"}', '{"path":"C:\\Users\\<user>\\x"}'),
+            @('C:/Users/Public/x and C:\Users\Default\y', 'C:/Users/Public/x and C:\Users\Default\y'),
+            @('mail bob.smith@contoso.com now', 'mail <email> now'),
+            @('AzureAD\BobSmith failed', 'AzureAD\<user> failed'),
+            @('Work dir  : \\filesrv01\deploy\Store', 'Work dir  : \\<server>\deploy\Store'),
+            @('Uri file://filesrv01/deploy/Store.msix', 'Uri file://<server>/deploy/Store.msix'),
+            @('Uri file:////filesrv01/deploy/Store.msix', 'Uri file:////<server>/deploy/Store.msix'),
+            @('Path "//filesrv01.corp.example/deploy"', 'Path "//<server>/deploy"'),
+            @('{"dir":"\\\\filesrv01\\deploy"}', '{"dir":"\\\\<server>\\deploy"}'),
+            @('Path \\?\UNC\filesrv01\deploy', 'Path \\?\UNC\<server>\deploy'),
+            @('Uri file:///C:/Store/a.msix and https://fe3.delivery.mp.microsoft.com/x', 'Uri file:///C:/Store/a.msix and https://fe3.delivery.mp.microsoft.com/x'),
+            @('\\?\C:\Windows and C:\\Windows\\Temp', '\\?\C:\Windows and C:\\Windows\\Temp'))) {
+        $text = Protect-DiagnosticText $case[0]
+        Assert ($text -ceq $case[1]) "Expected '$($case[1])', got '$text'"
+    }
 } finally { foreach ($kv in $saved.GetEnumerator()) { Set-Item -Path "Env:$($kv.Key)" -Value $kv.Value } }
 Write-Host 'PASS: diagnostics text is redacted, including other accounts in logs and events.'
 
 # 5b. Collecting: an unreadable log is noted, not fatal, and the staging folder never stays behind.
 foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Save-Diagnostics' }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
+# A proxy that wants a sign-in did not let the request through: its 407 must not count as a reachable host.
+foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-Endpoint' }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
+foreach ($case in @(@('407 Proxy Authentication Required', '^FAILED: the proxy requires sign-in'), @('403 Forbidden', '^reachable \(HTTP 403\)'))) {
+    $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 0
+    $listener.Start()
+    $server = [powershell]::Create().AddScript({
+        param($listener, $status)
+        $client = $listener.AcceptTcpClient(); $stream = $client.GetStream(); $reader = New-Object IO.StreamReader($stream)
+        while ($reader.ReadLine()) { }
+        $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
+        $stream.Write($head, 0, $head.Length); $stream.Flush(); $client.Close()
+    }).AddArgument($listener).AddArgument($case[0])
+    $null = $server.BeginInvoke()
+    try { $answer = Test-Endpoint "http://127.0.0.1:$($listener.LocalEndpoint.Port)/" } finally { $listener.Stop(); $server.Dispose() }
+    Assert ($answer -match $case[1]) "HTTP $($case[0]) gave '$answer'"
+}
+Write-Host 'PASS: a proxy sign-in request is not reported as a reachable host.'
+$script:NetworkCalls = @()
+function Initialize-Network { $script:NetworkCalls += 'on' }
+function Restore-Network { $script:NetworkCalls += 'off' }
 function Get-ClockOffset { }
 function Test-Endpoint { param($Uri) 'reachable' }
 function Get-OsArch { 'x64' }
@@ -232,6 +271,7 @@ try {
 try {
     $zip = @(Get-ChildItem $LogDir -Filter 'Store-LTSC-diagnostics-*.zip')
     Assert ($code -eq 0 -and $zip.Count -eq 1) "Collecting must succeed with an unreadable log, got code $code and $($zip.Count) zip(s)."
+    Assert (($script:NetworkCalls -join ',') -eq 'on,off') 'Diagnostics must use the installer network settings and restore them.'
     Assert ($script:Log -match '^STATUS WARN installer logs: 1 of 2 readable') 'An unreadable log must be reported as a warning.'
     Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath (Join-Path $root 'x')
     Assert ((Get-Content (Join-Path $root 'x\logs\StoreInstall-20261124-000002.log') -Raw) -match '^Unreadable:') 'The unreadable log must be noted in the bundle.'

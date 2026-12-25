@@ -3,8 +3,28 @@
 Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `install.ps1`. To run a specific release, use its tag in the address:
 
 ```powershell
-irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.3/install.ps1 | iex
 ```
+
+## [1.1.3] - 2026-12-25
+
+### Fixed
+
+- If a framework that only a companion app needs is missing because it cannot be downloaded or read, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8. An unreadable framework is replaced by an older one when Microsoft offers it, and then nothing is missing. A full disk still stops the run with exit code 8.
+- Scripts that pass on their own switch, as in `-SkipWinget:$SkipWinget` or `@PSBoundParameters`, work. Before, the run stopped with exit code 7.
+- A folder downloaded with `-SkipWinget` can be installed without repeating the option. Before, the installer rejected it with exit code 4, also when you used the command that the download printed.
+- If Microsoft Store is registered for you but could not be added for new users, the run ends with exit code 5 and says that the Store is installed. Before, it ended with exit code 6 and said that the Store could not be installed. When the script runs as SYSTEM, this is still exit code 6. If you automate installs, check for exit code 5 as well.
+- `-Source Local` with a folder that has no packages ends with exit code 4 and names the folder. Before, it ended with exit code 7 and "Stopped by an error".
+- When you give a prepared folder without `-Source Local`, the script still downloads, but now says how to install the folder instead. The built-in help showed the wrong command for this.
+- An incomplete download no longer tells you to download again when Microsoft does not offer the missing package.
+- If an older Microsoft Store is open during the install, the run no longer ends with exit code 6 when Windows finishes the update itself a few seconds later.
+- The installer no longer closes other open apps that share a framework with the Store, such as Windows Terminal. It still closes an app that it replaces, such as an open Microsoft Store.
+- `-CollectLogs` uses the same proxy sign-in as a download, reports a proxy that refuses it as a failure, and also checks the server that the packages come from.
+- `-CollectLogs` also removes names in paths written with forward slashes, email addresses, other accounts' Entra ID names and file server names.
+
+### Added
+
+- With `-NoProvision`, the summary warns you when another user is signed in to the desktop, because only the administrator account that runs the script gets the apps.
 
 ## [1.1.2] - 2026-12-23
 

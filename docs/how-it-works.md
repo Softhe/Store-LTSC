@@ -10,7 +10,7 @@ At the start of an online download, the script compares the PC's clock with the 
 
 ## Choosing and downloading packages
 
-Online, the script looks up each app in Microsoft's Store catalog and asks the Store delivery service for its packages. It ranks apps by the service's package rank, then by version and architecture. It reads the chosen apps' manifests and follows their framework dependencies. For each dependency it tries the newest matching framework first, then older compatible versions that meet the minimum requirement. A custom download folder retains verified files for other Windows targets. Only the selected files go into the manifest.
+Online, the script looks up each app in Microsoft's Store catalog and asks the Store delivery service for its packages. It ranks apps by the service's package rank, then by version and architecture. It reads the chosen apps' manifests and follows their framework dependencies. For each dependency it tries the newest matching framework first, then older compatible versions that meet the minimum requirement. A custom download folder retains verified files for other Windows targets. Only the selected files go into the manifest. The frameworks are resolved one app at a time, Microsoft Store first. If a framework cannot be downloaded or read, the run stops only when Microsoft Store needs it. For a companion app, the script continues, and the dependency check before the install skips that app unless the PC already has the framework.
 
 Microsoft's service offers the same packages to every Windows build, so the script reads the minimum Windows version that each app declares. When the newest version of an app does not support the machine, the script tries the next version on offer.
 
@@ -30,7 +30,7 @@ The script installs frameworks in dependency order, then Microsoft Store, then t
 
 Windows cannot install an older copy of a package that is already present, and the script does not roll back a Store that has updated itself. When the same framework or app is already provisioned or registered at the same or a newer version, the script skips that step and reports the package as already installed. If provisioning rejects a package because a newer one is installed, the script logs a warning and leaves the result to verification.
 
-When it runs as SYSTEM, for example through Intune, SCCM or MDT, the script only provisions packages. Windows then registers them for each user at sign-in. Do not combine SYSTEM with `-NoProvision`.
+When it runs as SYSTEM, for example through Intune, SCCM or MDT, the script only provisions packages. Windows then registers them for signed-in users, usually right away, and for other users when they sign in. If an older copy of an app is open, Windows can wait until it closes. Do not combine SYSTEM with `-NoProvision`.
 
 ## Verifying
 

@@ -54,7 +54,7 @@ If a requested companion app is unavailable or cannot be downloaded, the script 
 
 Online downloads produce `store-packages.json` beside the packages. It records the downloading machine's architecture and build, the requested and missing app families, and each file's size and SHA-256 hash.
 
-When this manifest is present, local installation validates its schema, filenames, target architecture, requested components, sizes, hashes, and Microsoft signatures. It installs only files listed in the manifest. A manifest that records a missing requested app is rejected. A missing winget package does not block a run that uses `-SkipWinget`.
+When this manifest is present, local installation validates its schema, filenames, target architecture, requested components, sizes, hashes, and Microsoft signatures. It installs only files listed in the manifest. A manifest that records a missing requested app is rejected. A missing winget package does not block a run that uses `-SkipWinget`. A folder downloaded with `-SkipWinget` does not list App Installer as requested, so it installs without winget and without repeating the option.
 
 The JSON manifest detects corruption and incomplete transfers. Its hashes do not establish authenticity because users can edit the file. Microsoft signature validation establishes package authenticity. Keep the manifest with the downloaded packages when copying an offline folder.
 
@@ -82,7 +82,7 @@ Verification checks every attempted app, including failed deployments and health
 
 ## Exit codes
 
-Code 9 means AppX Deployment Service or State Repository Service is disabled or missing, or Windows applies its new start type only after a restart. The run stops after the Windows check, before it downloads or installs anything. Existing exit codes remain in use. Code 4 also covers invalid or incompatible package metadata and missing dependencies. Code 5 means a requested app or deployment step failed, or verification could not confirm a companion app or a new-user dependency. It also covers an incomplete download-only set. Code 6 also covers a Store that is not registered after installation. Code 7 covers invalid settings and other fatal errors. Code 8 covers online lookup, transfer, and verification failures for required downloads.
+Code 9 means AppX Deployment Service or State Repository Service is disabled or missing, or Windows applies its new start type only after a restart. The run stops after the Windows check, before it downloads or installs anything. Existing exit codes remain in use. Code 4 also covers invalid or incompatible package metadata and missing dependencies. Code 5 means a requested app or deployment step failed, or verification could not confirm a companion app or a new-user dependency. It also covers an incomplete download-only set. It also covers a Store that is registered for the user but could not be provisioned for new users. Code 6 also covers a Store that is not registered after installation. Code 7 covers invalid settings and other fatal errors. Code 8 covers online lookup, transfer, and verification failures for Microsoft Store and the frameworks it needs.
 
 ## Validation
 
