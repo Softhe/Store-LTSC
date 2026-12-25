@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-23. Update this file at each milestone so a new session can pick up from here.
+Last updated: 2026-12-25. Update this file at each milestone so a new session can pick up from here.
 
 ## Current release
 
@@ -36,7 +36,9 @@ It fixes the bugs from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md)
 
 ## Pending
 
-- Nothing is planned. Ideas for later releases go here.
+- **Unreleased fixes from the [2026-12-25 audit](docs/analysis/AUDIT-2026-12-25.md)** are on the branch `t3/full-code-audit`: not pushed, no pull request, no version bump. Unit tests pass on both PowerShell engines, on the build PC and (5.1) in both VMs. The install scenarios passed on LTSC 2021 and LTSC 2024 VMs. The last change, which limits the different-account warning to `-NoProvision`, ran on LTSC 2021 only.
+- **Exit code change to mention in the release:** a Store that is registered but could not be added for new users now gives 5 instead of 6.
+- **For the owner to decide:** branch protection for `main`, a license, closing the live-check issue automatically, and PSScriptAnalyzer in CI.
 
 ## Where things are
 
