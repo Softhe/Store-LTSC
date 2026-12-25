@@ -203,6 +203,12 @@ try {
             @('mail bob.smith@contoso.com now', 'mail <email> now'),
             @('AzureAD\BobSmith failed', 'AzureAD\<user> failed'),
             @('Work dir  : \\filesrv01\deploy\Store', 'Work dir  : \\<server>\deploy\Store'),
+            @('Uri file://filesrv01/deploy/Store.msix', 'Uri file://<server>/deploy/Store.msix'),
+            @('Uri file:////filesrv01/deploy/Store.msix', 'Uri file:////<server>/deploy/Store.msix'),
+            @('Path "//filesrv01.corp.example/deploy"', 'Path "//<server>/deploy"'),
+            @('{"dir":"\\\\filesrv01\\deploy"}', '{"dir":"\\\\<server>\\deploy"}'),
+            @('Path \\?\UNC\filesrv01\deploy', 'Path \\?\UNC\<server>\deploy'),
+            @('Uri file:///C:/Store/a.msix and https://fe3.delivery.mp.microsoft.com/x', 'Uri file:///C:/Store/a.msix and https://fe3.delivery.mp.microsoft.com/x'),
             @('\\?\C:\Windows and C:\\Windows\\Temp', '\\?\C:\Windows and C:\\Windows\\Temp'))) {
         $text = Protect-DiagnosticText $case[0]
         Assert ($text -ceq $case[1]) "Expected '$($case[1])', got '$text'"

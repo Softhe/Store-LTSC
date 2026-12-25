@@ -1742,7 +1742,13 @@ function Protect-DiagnosticText {
     # Names that identify someone without a profile path: email addresses, Entra ID accounts and file servers.
     $Text = [regex]::Replace($Text, '[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', $options)
     $Text = [regex]::Replace($Text, '(?<=\bAzureAD\\)[^\s\\/"''<>|:,;()]+', '<user>', $options)
-    $Text = [regex]::Replace($Text, '(?<![\\\w%>]|\b[A-Z]:)\\\\[A-Z0-9][A-Z0-9._-]*(?=\\)', '\\<server>', $options)
+    # Servers: \\server\share (also doubled, as in JSON), //server/share, file://server/share and \\?\UNC\server\share.
+    # Other web addresses (https://...) keep their host, which a bug report needs.
+    $server = '[A-Z0-9][A-Z0-9._-]*(?=[\\/])'
+    $Text = [regex]::Replace($Text, '(?<![\\\w%>]|\b[A-Z]:)(\\\\(?:\\\\)?)' + $server, '$1<server>', $options)
+    $Text = [regex]::Replace($Text, '(?<![\\/\w%>:])(//)' + $server, '$1<server>', $options)
+    $Text = [regex]::Replace($Text, '(\bfile:[\\/]{2}(?:[\\/]{2,3})?)' + $server, '$1<server>', $options)
+    $Text = [regex]::Replace($Text, '([\\/]{2}\?[\\/]{1,2}UNC[\\/]{1,2})' + $server, '$1<server>', $options)
     # 3. This account's user, computer and domain names elsewhere in the text.
     foreach ($pair in @(@($env:USERNAME, '<user>'), @($env:COMPUTERNAME, '<computer>'), @($env:USERDOMAIN, '<domain>'))) {
         if (-not $pair[0] -or $pair[0].Length -lt 2) { continue }
