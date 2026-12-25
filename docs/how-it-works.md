@@ -30,7 +30,7 @@ The script installs frameworks in dependency order, then Microsoft Store, then t
 
 Windows cannot install an older copy of a package that is already present, and the script does not roll back a Store that has updated itself. When the same framework or app is already provisioned or registered at the same or a newer version, the script skips that step and reports the package as already installed. If provisioning rejects a package because a newer one is installed, the script logs a warning and leaves the result to verification.
 
-When it runs as SYSTEM, for example through Intune, SCCM or MDT, the script only provisions packages. Windows then registers them for signed-in users right away, and for other users when they sign in. Do not combine SYSTEM with `-NoProvision`.
+When it runs as SYSTEM, for example through Intune, SCCM or MDT, the script only provisions packages. Windows then registers them for signed-in users, usually right away, and for other users when they sign in. If an older copy of an app is open, Windows can wait until it closes. Do not combine SYSTEM with `-NoProvision`.
 
 ## Verifying
 

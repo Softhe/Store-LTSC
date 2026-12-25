@@ -2569,16 +2569,23 @@ function Save-OnlinePackages {
                 $key = '{0} {1} or newer ({2})' -f $dep.Name, $dep.MinVersion, $dep.Arch
                 if ($failure -and $isStore) { throw "Microsoft Store needs $key, which could not be read: $failure" }
                 if ($unsatisfied.Contains($key)) { continue }
-                $unsatisfied[$key] = $true
-                if ($failure) {
-                    if ($RequireComplete) { Add-Failure "Framework could not be downloaded or read: $key" }
-                }
-                else {
-                    $script:PackageNotOffered = $true
-                    Write-Log "The service offers no package for $key, which $($item.Package.Identity.Name) declares" 'WARN' -Quiet:(-not $RequireComplete)
-                    if ($RequireComplete) { Add-Failure "Framework not offered: $key" }
-                }
+                $unsatisfied[$key] = @{ Dependency = $dep; Family = $expectedFamily; Failure = $failure; App = $item.Package.Identity.Name }
             }
+        }
+    }
+    # Report what is still missing only now: a later app may have added a framework that also suits an earlier one.
+    foreach ($key in @($unsatisfied.Keys)) {
+        $entry = $unsatisfied[$key]
+        $dep = $entry.Dependency
+        $found = $neededFw | Where-Object { $_.Identity.Name -eq $dep.Name -and (-not $entry.Family -or $_.Identity.Family -eq $entry.Family) -and ($_.Identity.Arch -eq 'neutral' -or $_.Identity.Arch -eq $dep.Arch) -and $_.Identity.Version -ge $dep.MinVersion } | Select-Object -First 1
+        if ($found) { $unsatisfied.Remove($key); continue }
+        if ($entry.Failure) {
+            if ($RequireComplete) { Add-Failure "Framework could not be downloaded or read: $key" }
+        }
+        else {
+            $script:PackageNotOffered = $true
+            Write-Log "The service offers no package for $key, which $($entry.App) declares" 'WARN' -Quiet:(-not $RequireComplete)
+            if ($RequireComplete) { Add-Failure "Framework not offered: $key" }
         }
     }
     Clear-LiveLine
@@ -2736,10 +2743,6 @@ try {
             # Validate before reading or caching any archive metadata. Ignore unlisted files.
             try { $localPkgs = @(Test-OfflineManifest -Directory $WorkDir -OsArch $osArch -Build $build -Families $families) }
             catch { Write-Log "Invalid offline package set: $($_.Exception.Message)" 'ERROR'; return (Complete-Run 4) }
-            if ($script:WingetLeftOut) {
-                $SkipWinget = $true
-                $families = @($families | Where-Object { $_ -ne $script:WingetFamily })
-            }
         }
         elseif ($Source -eq 'Local') {
             $localPkgs = @(Get-ChildItem -LiteralPath $WorkDir -File |
@@ -2762,6 +2765,14 @@ try {
     }
     $online = $DownloadOnly -or $Source -eq 'Online' -or ($Source -eq 'Auto' -and -not $hasLocalStore)
     $script:IsOnline = $online
+    if ($script:WingetLeftOut) {
+        # Only an install from the folder follows the folder's choice. When Auto downloads instead, winget is included.
+        if ($online) { $script:WingetLeftOut = $false }
+        else {
+            $SkipWinget = $true
+            $families = @($families | Where-Object { $_ -ne $script:WingetFamily })
+        }
+    }
 
     Write-Log '==== Microsoft Store unattended install starting ====' -Quiet
     Write-Log "Version   : Store-LTSC $script:Version" -Quiet

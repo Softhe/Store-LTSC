@@ -10,7 +10,7 @@ irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.3/install.ps1 | iex
 
 ### Fixed
 
-- If a framework that only a companion app needs cannot be downloaded or read, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8. An unreadable framework is replaced by an older one when Microsoft offers it.
+- If a framework that only a companion app needs is missing because it cannot be downloaded or read, Microsoft Store is still installed and the run ends with exit code 5. Before, the whole run stopped with exit code 8. An unreadable framework is replaced by an older one when Microsoft offers it, and then nothing is missing. A full disk still stops the run with exit code 8.
 - Scripts that pass on their own switch, as in `-SkipWinget:$SkipWinget` or `@PSBoundParameters`, work. Before, the run stopped with exit code 7.
 - A folder downloaded with `-SkipWinget` can be installed without repeating the option. Before, the installer rejected it with exit code 4, also when you used the command that the download printed.
 - If Microsoft Store is registered for you but could not be added for new users, the run ends with exit code 5 and says that the Store is installed. Before, it ended with exit code 6 and said that the Store could not be installed. When the script runs as SYSTEM, this is still exit code 6. If you automate installs, check for exit code 5 as well.

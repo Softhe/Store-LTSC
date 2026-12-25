@@ -202,6 +202,7 @@ try {
         function Get-Fe3PackageList {
             param($CategoryId, $Cookie, $DeviceAttributes)
             if ($CategoryId -eq 'Store') { New-Offer sample Store; New-Offer used Fw.Used -Framework; return }
+            if ($CategoryId -eq 'Companion2') { New-Offer second Companion2; return }
             New-Offer companion Companion
             New-Offer nested Fw.Nested -Framework
             $older = New-Offer older Fw.Nested -Framework; $older.Identity.Version = [version]'1.0'; $older
@@ -226,6 +227,12 @@ try {
         $names = & $run -Complete
         $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         if ($script:FailCount -ne 1 -or -not $script:DownloadRetryHelps -or $script:PackageNotOffered -or @($saved.MissingDependencies) -notcontains 'Fw.Nested 1.0 or newer (x64)') { throw 'A download-only run must record the failed framework once.' }
+        # A later companion that settles for the older framework completes the set for the earlier one too.
+        $dependencies['second'] = 'Fw.Nested'; $script:FailCount = 0; $script:Failures.Clear()
+        $names = @(Save-OnlinePackages -Destination $folder -Families @('Store', 'Companion', 'Companion2') -OsArch x64 -Build 19041 -RequireComplete | ForEach-Object Name) -join ','
+        $saved = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($names -ne 'sample.appx,companion.appx,second.appx,used.appx,older.appx' -or $script:FailCount -or @($saved.MissingDependencies).Count) { throw "A framework added for a later companion must clear the earlier failure, got $names / $script:FailCount" }
+        Remove-Item -LiteralPath (Join-Path $folder 'second.appx')
         $failing = @(); $unreadable = @('nested')
         if ((& $run -Complete) -ne 'sample.appx,companion.appx,used.appx,older.appx' -or $script:FailCount) { throw 'An unreadable framework must fall back to an older one.' }
         $unreadable = @('used')

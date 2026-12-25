@@ -17,8 +17,9 @@ function Test-IsElevated { if ($null -ne $global:ReviewElevated) { $global:Revie
 function Invoke-Relaunch { $global:ReviewRelaunches++; throw 'Unexpected engine switch' }
 function Save-Diagnostics { $global:ReviewDiagnostics++; return 0 }
 function Save-OnlinePackages {
-    param($MetadataCache)
+    param($MetadataCache, $Families)
     $global:ReviewDownloads++
+    $global:ReviewFamilies = @($Families)
     if ($global:ReviewIncomplete) { Add-Failure 'Missing companion' }
     $script:PackageNotOffered = [bool]$global:ReviewNotOffered
     if (-not $global:ReviewOnlineFixture) { throw 'offline (test)' }
@@ -33,7 +34,7 @@ function Test-OfflineManifest {
     param($Directory, $OsArch, $Build, $Families)
     if ($global:ReviewManifestError) { throw $global:ReviewManifestError }
     if ($global:ReviewWingetLeftOut) { $script:WingetLeftOut = $true }
-    Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File
+    Get-ChildItem -LiteralPath $Directory -Filter '*.appx' -File | Where-Object { -not $global:ReviewNoUsableStore -or $_.Name -notlike 'Microsoft.WindowsStore_*' }
 }
 function Test-IsSystemAccount { $global:ReviewSystem }
 function Test-IsServiceSession { [bool]$global:ReviewServiceSession }
@@ -137,6 +138,8 @@ $global:ReviewFailedApps = @()
 $global:ReviewUnprovisioned = @()
 $global:ReviewDesktopUser = $null
 $global:ReviewWingetLeftOut = $false
+$global:ReviewNoUsableStore = $false
+$global:ReviewFamilies = @()
 $global:ReviewNotOffered = $false
 $global:ReviewOnlineFixture = ''
 $global:ReviewIncomplete = $false
@@ -257,6 +260,10 @@ try {
     $global:ReviewWingetLeftOut = $true
     try { $code = Invoke-Flow -Source Auto } finally { $global:ReviewWingetLeftOut = $false }
     if ($code -ne 0 -or $global:ReviewInstallCalls -ne 4 -or -not ($global:ReviewOutput -match 'downloaded with -SkipWinget')) { throw "A folder without winget must install the rest, got $code / $global:ReviewInstallCalls" }
+    # When that folder's Store does not suit this PC, Auto downloads the full set: winget was only left out of the folder.
+    $global:ReviewWingetLeftOut = $true; $global:ReviewNoUsableStore = $true
+    try { $code = Invoke-Flow -Source Auto } finally { $global:ReviewWingetLeftOut = $false; $global:ReviewNoUsableStore = $false }
+    if ($global:ReviewDownloads -ne 1 -or -not ($global:ReviewFamilies -match 'DesktopAppInstaller')) { throw "Auto must include winget when it downloads instead, got $global:ReviewDownloads download(s) of $global:ReviewFamilies" }
     # -WorkDir without -Source downloads. Say that the folder already has packages, also when an offline PC cannot.
     $code = Invoke-Flow -Source Online
     if ($code -ne 8 -or @($global:ReviewOutput -match '-Source Local -WorkDir').Count -lt 2) { throw "Ignoring a prepared folder must be explained: $code / $global:ReviewOutput" }
@@ -317,7 +324,7 @@ try {
     if ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $resolved -Leaf) -like 'store-flow-test-*') { Remove-Item -LiteralPath $resolved -Recurse -Force }
     Remove-Variable -Name ReviewSystem, ReviewServiceSession, ReviewDenyRegistration, ReviewItems, ReviewFailedApps, ReviewOutput -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewReads, ReviewOnlineFixture, ReviewStaleCache, ReviewUnblocked, ReviewManifestError -Scope Global -ErrorAction SilentlyContinue
-    Remove-Variable -Name ReviewUnprovisioned, ReviewDesktopUser, ReviewWingetLeftOut, ReviewNotOffered -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ReviewUnprovisioned, ReviewDesktopUser, ReviewWingetLeftOut, ReviewNotOffered, ReviewNoUsableStore, ReviewFamilies -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewDiagnostics -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name ReviewInstallCalls, ReviewRegistered, ReviewUnregistered, ReviewElevated, ReviewRelaunches, ReviewDownloads, ReviewIncomplete -Scope Global -ErrorAction SilentlyContinue
 }
