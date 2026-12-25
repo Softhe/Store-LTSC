@@ -2805,13 +2805,12 @@ try {
                 else { 'Run the installer again with -FixServices to set the disabled services to Manual.' }
             return (Complete-Run 9 'Windows is not ready for app installation' $fixHint)
         }
-        $desktopUser = if ($script:IsSystem) { $null } else { Get-OtherDesktopUser }
+        # Provisioned apps also reach a user who is already signed in, so this only matters without provisioning.
+        $desktopUser = if ($script:DoProvision) { $null } else { Get-OtherDesktopUser }
         if ($desktopUser) {
             # The other account's name goes to the console only: the log can end up in a public bug report.
             Write-Item WARN 'Account' 'another user is signed in to this desktop'
-            $script:Advisories.Add("This window runs as $env:USERNAME, but $desktopUser is signed in to this desktop. " + $(
-                if ($script:DoProvision) { "$desktopUser gets the apps at the next sign-in: sign out and in again." }
-                else { "With -NoProvision only $env:USERNAME gets the apps. Run the installer again without it to add them for $desktopUser." }))
+            $script:Advisories.Add("This window runs as $env:USERNAME, but $desktopUser is signed in to this desktop. With -NoProvision only $env:USERNAME gets the apps. Run the installer again without it to add them for $desktopUser.")
         }
     }
 

@@ -225,7 +225,7 @@ The first step of each install checks these settings. Problems that do not stop 
 > [!IMPORTANT]
 > **`-FixServices` may need a restart.** Windows doesn't let administrators change AppX Deployment Service, Client License Service or Delivery Optimization while it runs. The script changes their setting in the registry instead, and Windows applies it at the next restart. If AppX Deployment Service was disabled, the run stops with exit code 9 and asks you to restart Windows, then run the installer again. Each line in the output says whether a change applies now or after a restart.
 
-If you opened the administrator window with another account's password, the script installs the apps for that account and says so in the summary. The user signed in to the desktop gets them at the next sign-in.
+If you opened the administrator window with another account's password, the user signed in to the desktop gets the apps too. With `-NoProvision` only the administrator account gets them, and the summary says so.
 
 After confirming App Installer registration, the script runs `winget --version` and retries once if needed.
 

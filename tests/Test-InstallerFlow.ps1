@@ -111,7 +111,7 @@ function New-TestPackage($Name, $Arch = 'x64', $Version = '1.0.0.0', $Dependenci
     $path
 }
 
-function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadOnly, [switch]$CollectLogs, [switch]$SkipWinget) {
+function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadOnly, [switch]$CollectLogs, [switch]$SkipWinget, [switch]$Provision) {
     $global:ReviewItems = @()
     $global:ReviewOutput = @()
     $global:ReviewReads = 0
@@ -126,7 +126,7 @@ function Invoke-Flow($WorkDir = $testRoot, $Source = 'Local', [switch]$DownloadO
     if ($DownloadOnly) { $invocation.Params.DownloadDir = Join-Path $testRoot 'Downloads' }
     $invocation.Params.SkipWinget = [bool]$SkipWinget
     $invocation.Params.CollectLogs = [bool]$CollectLogs
-    if ($global:ReviewSystem) { $invocation.Params.NoProvision = $false }
+    if ($global:ReviewSystem -or $Provision) { $invocation.Params.NoProvision = $false }
     $result = @(New-Module -Name StoreFlowTest -ArgumentList $invocation -ReturnResult -ScriptBlock $moduleScript)
     return $result[-1]
 }
@@ -177,12 +177,16 @@ try {
         $global:ReviewSystem = $true
         if ((Invoke-Flow) -ne 6) { throw 'SYSTEM must fail when the Store is not provisioned.' }
     } finally { $global:ReviewUnprovisioned = @(); $global:ReviewSystem = $false }
-    # A standard user who elevated with another account does not have the Store in their own Start menu yet.
+    # Without provisioning, a user who elevated with another account does not get the Store.
     $global:ReviewDesktopUser = 'kim'
     try { $code = Invoke-Flow } finally { $global:ReviewDesktopUser = $null }
     if ($code -ne 0 -or -not ($global:ReviewOutput -match 'kim is signed in to this desktop')) { throw "A different desktop user must be told where the apps went: $code / $global:ReviewOutput" }
     $log = Get-ChildItem -LiteralPath (Join-Path $testRoot 'Logs') -Filter '*.log' | Select-String -Pattern 'kim' -SimpleMatch
     if ($log) { throw 'The other account must not be named in the log.' }
+    # Provisioned apps reach that user too, so there is nothing to warn about.
+    $global:ReviewDesktopUser = 'kim'
+    try { $code = Invoke-Flow -Provision } finally { $global:ReviewDesktopUser = $null }
+    if ($code -ne 0 -or $global:ReviewOutput -match 'kim') { throw "No desktop user warning expected when provisioning: $code / $global:ReviewOutput" }
     # Relative and implicit -Source Local folders resolve against the PowerShell location, not the process directory.
     Push-Location -LiteralPath (Split-Path -Parent $testRoot)
     try { $code = Invoke-Flow (Split-Path -Leaf $testRoot) } finally { Pop-Location }

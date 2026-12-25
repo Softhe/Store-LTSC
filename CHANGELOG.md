@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.2/install.ps1 | iex
 
 ### Added
 
-- The summary warns you when another user is signed in to the desktop, because the apps are then installed for the administrator account that runs the script.
+- With `-NoProvision`, the summary warns you when another user is signed in to the desktop, because only the administrator account that runs the script gets the apps.
 
 ## [1.1.2] - 2026-12-23
 
