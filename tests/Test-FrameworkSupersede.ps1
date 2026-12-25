@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $tokens = $null; $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\install.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-$names = @('Install-OnePackage', 'Find-InstalledFramework', 'Get-ProvisionedIdentity', 'Get-PackageIdentity', 'Get-PublisherId', 'Add-Failure', 'Format-ErrorText', 'Find-License', 'Test-InstallResult', 'Format-PackageLabel', 'Format-Brief', 'Invoke-Deployment', 'Test-SameOrNewerVersion', 'Test-StoreLicense', 'Read-PackageManifest', 'Copy-LicenseToFolder', 'Get-DeploymentErrorCode')
+$names = @('Wait-UserRegistration', 'Install-OnePackage', 'Find-InstalledFramework', 'Get-ProvisionedIdentity', 'Get-PackageIdentity', 'Get-PublisherId', 'Add-Failure', 'Format-ErrorText', 'Find-License', 'Test-InstallResult', 'Format-PackageLabel', 'Format-Brief', 'Invoke-Deployment', 'Test-SameOrNewerVersion', 'Test-StoreLicense', 'Read-PackageManifest', 'Copy-LicenseToFolder', 'Get-DeploymentErrorCode')
 foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
     if ($node.Name -in $names) { . ([scriptblock]::Create($node.Extent.Text)) }
 }
@@ -24,7 +24,7 @@ function Get-AppxPackage {
     @($source | Where-Object Name -eq $Name)
 }
 function Add-AppxProvisionedPackage { param([switch]$Online, $PackagePath, $LicensePath, $Regions, [switch]$SkipLicense) $script:ProvisionCalls++; $script:LastLicense = $LicensePath; if ($script:ProvisionError) { throw $script:ProvisionError } }
-function Add-AppxPackage { param($Path, [switch]$ForceApplicationShutdown, [switch]$ForceUpdateFromAnyVersion) $script:InstallCalls++ }
+function Add-AppxPackage { param($Path, [switch]$ForceTargetApplicationShutdown, [switch]$ForceUpdateFromAnyVersion) $script:InstallCalls++ }
 
 function New-Installed($Version, $Arch = 'X64', $Status = 'Ok') { [pscustomobject]@{ Name = 'Microsoft.UI.Xaml.2.8'; Version = $Version; Architecture = $Arch; Publisher = $publisher; Status = $Status } }
 $xaml = [pscustomobject]@{
@@ -258,7 +258,7 @@ try {
 
 
 function Test-IsServiceSession { $script:ServiceSession }
-function Add-AppxPackage { param($Path, [switch]$ForceApplicationShutdown) throw $script:RegistrationError }
+function Add-AppxPackage { param($Path, [switch]$ForceTargetApplicationShutdown) throw $script:RegistrationError }
 foreach ($case in @(
     @($true, 0, '0x80070005', $true),
     @($false, 0, '0x80070005', $false),
@@ -271,4 +271,29 @@ foreach ($case in @(
     Assert (-not $ok -and $script:FailCount -eq 1) 'Registration errors must still count as failures.'
     Assert ($script:RegistrationBlocked -eq $expected) "Unexpected session stop for $case"
 }
+
+# Registration must close only the app being replaced, not every app that shares a framework with it.
+function Add-AppxPackage {
+    param($Path, [switch]$ForceApplicationShutdown, [switch]$ForceTargetApplicationShutdown)
+    $script:Closing = "all=$ForceApplicationShutdown target=$ForceTargetApplicationShutdown"
+}
+Reset-State
+Assert (Install-OnePackage -Package $xaml -IsFramework) 'The framework must be registered.'
+Assert ($script:Closing -eq 'all=False target=True') "Registration must not close unrelated apps: $($script:Closing)"
+
+# An older Store that is open: Windows finishes its own, postponed update moments after our registration failed.
+function New-StoreCopy($Version) { [pscustomobject]@{ Name = 'Microsoft.WindowsStore'; Version = $Version; Architecture = 'X64'; Publisher = $publisher; Status = 'Ok' } }
+function Add-AppxPackage { param($Path, [switch]$ForceTargetApplicationShutdown) throw $script:RegistrationError }
+function Start-Sleep { param($Seconds) $script:Sleeps++; if ($script:Sleeps -eq $script:CompletesAfter) { $script:UserPackages = @(New-StoreCopy '22609.1401.8.0') } }
+foreach ($case in @(@('0x80073CF9', 2, $true, 2), @('0x80073CF9', 0, $false, 5), @('0x80073CF0', 2, $false, 0))) {
+    Reset-State -User @(New-StoreCopy '12107.1001.15.0')
+    $script:RegistrationGraceSeconds = 5; $script:Sleeps = 0
+    $hresult, $script:CompletesAfter, $expectedOk, $expectedSleeps = $case
+    $script:RegistrationError = "Deployment failed with HRESULT: $hresult, Install failed."
+    $ok = Install-OnePackage -Package $store
+    Assert ([bool]$ok -eq $expectedOk -and $script:FailCount -eq [int](-not $expectedOk)) "Unexpected result for $($case -join ' '): $ok"
+    Assert ($script:Sleeps -eq $expectedSleeps) "Unexpected wait for $($case -join ' '): $($script:Sleeps)"
+}
+Remove-Item Function:\Start-Sleep
+
 Write-Host 'PASS: superseded frameworks and newer installed apps are skipped or deferred to verification, older apps are upgraded, real failures are counted, errors log on one line, and App Installer gets its license.'

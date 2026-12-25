@@ -17,6 +17,8 @@ irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.2/install.ps1 | iex
 - `-Source Local` with a folder that has no packages ends with exit code 4 and names the folder. Before, it ended with exit code 7 and "Stopped by an error".
 - When you give a prepared folder without `-Source Local`, the script still downloads, but now says how to install the folder instead. The built-in help showed the wrong command for this.
 - An incomplete download no longer tells you to download again when Microsoft does not offer the missing package.
+- If an older Microsoft Store is open during the install, the run no longer ends with exit code 6 when Windows finishes the update itself a few seconds later.
+- The installer no longer closes other open apps that share a framework with the Store, such as Windows Terminal. It still closes an app that it replaces, such as an open Microsoft Store.
 - `-CollectLogs` uses the same proxy sign-in as a download, reports a proxy that refuses it as a failure, and also checks the server that the packages come from.
 - `-CollectLogs` also removes names in paths written with forward slashes, email addresses, other accounts' Entra ID names and file server names.
 

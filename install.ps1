@@ -1249,6 +1249,16 @@ function Invoke-Deployment {
     }
 }
 
+function Wait-UserRegistration {
+    # Waits a short time for Windows to register this version of an app, or a newer one, for the current user.
+    param([Parameter(Mandatory)] $Identity)
+    for ($wait = 0; $wait -le $script:RegistrationGraceSeconds; $wait++) {
+        if ($wait -gt 0) { Start-Sleep -Seconds 1 }
+        if (@(Find-InstalledFramework -Identity $Identity -Scope CurrentUser -App).Count -gt 0) { return $true }
+    }
+    return $false
+}
+
 function Install-OnePackage {
     # Provisions (for new users) and registers (for the current user) one package. Details go to the log file;
     # the console gets a single result line.
@@ -1348,7 +1358,9 @@ function Install-OnePackage {
         else {
             try {
                 Write-Log "Installing (current user): $name" -Quiet
-                $register = @{ Path = $path; ForceApplicationShutdown = $true }
+                # Close only the app being replaced. With ForceApplicationShutdown, updating a framework closes every app
+                # that uses it, such as the Windows Terminal this installer may run in.
+                $register = @{ Path = $path; ForceTargetApplicationShutdown = $true }
                 # Only the legacy Xbox Identity Provider (2017.x) has a higher version number than its replacement.
                 if ($Package.Identity.Name -eq 'Microsoft.XboxIdentityProvider') { $register.ForceUpdateFromAnyVersion = $true }
                 $script:RegistrationAttempts++
@@ -1380,6 +1392,12 @@ function Install-OnePackage {
                         }
                         catch { Write-Log "Could not register the installed copy of $($Package.Identity.Family): $(Format-ErrorText $_.Exception.Message)" 'WARN' -Quiet }
                     }
+                }
+                elseif ($isApp -and $code -eq '0x80073CF9' -and (Wait-UserRegistration -Identity $Package.Identity)) {
+                    # Provisioning makes Windows update the app for signed-in users too, and it postpones that while an older
+                    # copy is open. Closing that copy above starts the postponed update, which then wins over this one.
+                    Write-Log "Windows completed the registration itself: $name :: $msg" 'WARN' -Quiet
+                    $changed = $true
                 }
                 else {
                     Write-Log "Install FAILED: $name :: $msg" 'ERROR' -Quiet
