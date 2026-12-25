@@ -6,6 +6,12 @@ Each release is a Git tag `v<version>` that matches `$StoreLtscVersion` in `inst
 irm https://raw.githubusercontent.com/Softhe/Store-LTSC/v1.1.3/install.ps1 | iex
 ```
 
+## [Unreleased]
+
+### Fixed
+
+- An incomplete download no longer tells you to download again because of a framework that failed to download but was replaced by an older version, when the only missing package is one that Microsoft does not offer.
+
 ## [1.1.3] - 2026-12-25
 
 ### Fixed

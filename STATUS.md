@@ -40,7 +40,7 @@ It fixes the bugs from the [2026-12-25 audit](docs/analysis/AUDIT-2026-12-25.md)
 ## Pending
 
 - **Not tested:** ARM64 and x86, Entra ID accounts, a proxy on another machine, and the first sign-in of a newly created user with 1.1.3.
-- **Known minor issue:** if a framework download fails but a later app supplies an older one, and another package is not offered by Microsoft, an incomplete `-DownloadOnly` run can still say to download again. Exit code and manifest are right.
+- **Fixed, not released yet:** an incomplete `-DownloadOnly` run could still say to download again when a failed framework had been replaced by an older one and the only missing package is not offered by Microsoft. Covered by unit tests; it needs a rare combination of failures, so it has not been reproduced in a VM.
 - **For the owner to decide:** branch protection for `main`, a license, closing the live-check issue automatically, and PSScriptAnalyzer in CI.
 
 ## Where things are
