@@ -2512,6 +2512,8 @@ function Save-OnlinePackages {
     $incompatible = @{}
     # Frameworks that could not be downloaded or read, by moniker: not tried again for the next app.
     $broken = @{}
+    # The ones in $broken that failed to download, where another download can help.
+    $downloadFailed = @{}
     # One app at a time, Microsoft Store first. A framework failure in the Store's own chain stops the run. In a
     # companion's chain it only affects that companion: the dependency check before installing skips the app, unless
     # the PC already has the framework.
@@ -2543,7 +2545,7 @@ function Save-OnlinePackages {
                         # As for apps: a failed download ends the search, an unreadable package moves on to an older version.
                         if ($downloading) {
                             if ($isStore) { throw }
-                            $script:DownloadRetryHelps = $true
+                            $downloadFailed[$fw.Moniker] = $true
                             Write-Log "Framework download failed for $($app.Package.Identity.Name): $failure" 'WARN'
                             break
                         }
@@ -2569,7 +2571,7 @@ function Save-OnlinePackages {
                 $key = '{0} {1} or newer ({2})' -f $dep.Name, $dep.MinVersion, $dep.Arch
                 if ($failure -and $isStore) { throw "Microsoft Store needs $key, which could not be read: $failure" }
                 if ($unsatisfied.Contains($key)) { continue }
-                $unsatisfied[$key] = @{ Dependency = $dep; Family = $expectedFamily; Failure = $failure; App = $item.Package.Identity.Name }
+                $unsatisfied[$key] = @{ Dependency = $dep; Family = $expectedFamily; Failure = $failure; App = $item.Package.Identity.Name; RetryHelps = @($matching | Where-Object { $downloadFailed.ContainsKey($_.Moniker) }).Count -gt 0 }
             }
         }
     }
@@ -2580,6 +2582,7 @@ function Save-OnlinePackages {
         $found = $neededFw | Where-Object { $_.Identity.Name -eq $dep.Name -and (-not $entry.Family -or $_.Identity.Family -eq $entry.Family) -and ($_.Identity.Arch -eq 'neutral' -or $_.Identity.Arch -eq $dep.Arch) -and $_.Identity.Version -ge $dep.MinVersion } | Select-Object -First 1
         if ($found) { $unsatisfied.Remove($key); continue }
         if ($entry.Failure) {
+            if ($entry.RetryHelps) { $script:DownloadRetryHelps = $true }
             if ($RequireComplete) { Add-Failure "Framework could not be downloaded or read: $key" }
         }
         else {
