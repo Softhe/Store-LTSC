@@ -4,15 +4,15 @@ Last updated: 2026-12-25. Update this file at each milestone so a new session ca
 
 ## Current release
 
-**v1.1.2**, published 2026-12-23 from `main` at `19afbca` (PR #16 and the release PR #17).
-Assets: `install.ps1`, `Install-Store.cmd` and `SHA256SUMS.txt`. The downloaded assets match `SHA256SUMS.txt` and the raw files at the `v1.1.2` tag.
+**v1.1.3**, published 2026-12-25 from `main` at `44b5a53` (PR #19).
+Assets: `install.ps1`, `Install-Store.cmd` and `SHA256SUMS.txt`. The downloaded assets match `SHA256SUMS.txt` and the raw files at the `v1.1.3` tag.
 
-It fixes the bugs from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md) and three problems found while reviewing PR #16. The full list is in [CHANGELOG.md](CHANGELOG.md). In short:
+It fixes the bugs from the [2026-12-25 audit](docs/analysis/AUDIT-2026-12-25.md), one found in the VM tests and five review comments on PR #19. The full list is in [CHANGELOG.md](CHANGELOG.md). In short:
 
-- Online downloads work with regional formats such as Finnish.
-- `Install-Store.cmd` accepts an `&` in a quoted folder.
-- A companion app that cannot be downloaded no longer stops the Store install. The run ends with exit code 5 instead of 8.
-- A full disk stops the run with exit code 8.
+- A framework that only a companion app needs no longer stops the Store install.
+- Wrapper scripts can forward switches, and folders made with `-SkipWinget` install without repeating the option.
+- An open older Store no longer causes a false exit code 6, and other open apps stay open.
+- A Store that is registered but could not be added for new users now gives exit code 5 instead of 6.
 
 ## Verified
 
@@ -22,6 +22,9 @@ It fixes the bugs from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md)
 | LTSC 2024 VM (build 26100) | 8 of 8 scenarios passed, including recovery after a partial SSH failure, and a SYSTEM install followed by user sign-in. |
 | LTSC 2021 VM (build 19044) | Session 0 install works. The winget 1920 warning, the offline build warning and the rejection of a tampered package (exit 4) all behave as expected. |
 | Release workflow | Run 49572206401 passed (tests on both engines, then publish). |
+| Published v1.1.3 on a clean LTSC 2024 VM | Pass (2026-12-25). The one-line command from the README ended with exit code 0, all 10 packages installed and provisioned, winget searches and the Store opens. |
+| Release workflow for v1.1.3 | Run 51812890293 passed. |
+| 1.1.3 on LTSC 2021 and LTSC 2024 VMs | Pass (2026-12-25), see the audit. LTSC 2021 ran `8580a92`, before the review fixes for framework bookkeeping, `-Source Auto` and server names in diagnostics. LTSC 2024 ran the released code. |
 | 1.1.2 on LTSC 2021 and LTSC 2024 VMs | Pass (2026-12-23), run on the first commit of PR #16 (`a51a5cf`). Later commits changed download error handling and messages, and are covered by unit tests only. The audit lists the results and what they did not cover. |
 | Published v1.1.2 | Downloaded from the release, hashes matched. `-DownloadOnly` for build 19044 under a Finnish regional format ended with exit code 0. The published file has not been installed in a VM. |
 | Release workflow for v1.1.2 | Run 51396617186 passed. |
@@ -36,8 +39,8 @@ It fixes the bugs from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md)
 
 ## Pending
 
-- **Unreleased fixes from the [2026-12-25 audit](docs/analysis/AUDIT-2026-12-25.md)** are on the branch `t3/full-code-audit`: not pushed, no pull request, no version bump. Unit tests pass on both PowerShell engines, on the build PC and (5.1) in both VMs. The install scenarios passed on LTSC 2021 and LTSC 2024 VMs. The final code (`8580a92`) was then run on both VMs from a state without the Store: `Install-Store.cmd` installed everything online with exit code 0, winget searches, and the Store opens. Not tested: ARM64 and x86, Entra ID accounts, and a proxy on another machine.
-- **Exit code change to mention in the release:** a Store that is registered but could not be added for new users now gives 5 instead of 6.
+- **Not tested:** ARM64 and x86, Entra ID accounts, a proxy on another machine, and the first sign-in of a newly created user with 1.1.3.
+- **Known minor issue:** if a framework download fails but a later app supplies an older one, and another package is not offered by Microsoft, an incomplete `-DownloadOnly` run can still say to download again. Exit code and manifest are right.
 - **For the owner to decide:** branch protection for `main`, a license, closing the live-check issue automatically, and PSScriptAnalyzer in CI.
 
 ## Where things are
