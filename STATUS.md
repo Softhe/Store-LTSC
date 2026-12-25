@@ -36,7 +36,7 @@ It fixes the bugs from the [2026-12-23 audit](docs/analysis/AUDIT-2026-12-23.md)
 
 ## Pending
 
-- **Unreleased fixes from the [2026-12-25 audit](docs/analysis/AUDIT-2026-12-25.md)** are on the branch `t3/full-code-audit`: not pushed, no pull request, no version bump. Unit tests pass on both PowerShell engines, on the build PC and (5.1) in both VMs. The install scenarios passed on LTSC 2021 and LTSC 2024 VMs. The last change, which limits the different-account warning to `-NoProvision`, ran on LTSC 2021 only.
+- **Unreleased fixes from the [2026-12-25 audit](docs/analysis/AUDIT-2026-12-25.md)** are on the branch `t3/full-code-audit`: not pushed, no pull request, no version bump. Unit tests pass on both PowerShell engines, on the build PC and (5.1) in both VMs. The install scenarios passed on LTSC 2021 and LTSC 2024 VMs. The final code (`8580a92`) was then run on both VMs from a state without the Store: `Install-Store.cmd` installed everything online with exit code 0, winget searches, and the Store opens. Not tested: ARM64 and x86, Entra ID accounts, and a proxy on another machine.
 - **Exit code change to mention in the release:** a Store that is registered but could not be added for new users now gives 5 instead of 6.
 - **For the owner to decide:** branch protection for `main`, a license, closing the live-check issue automatically, and PSScriptAnalyzer in CI.
 
